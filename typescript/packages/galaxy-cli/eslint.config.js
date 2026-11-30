@@ -42,8 +42,9 @@ export default tseslint.config(
         // The `tsgo` backend is typescript-eslint's experimental way of reading TypeScript 7.1's
         // native compiler; typescript-eslint cannot load TypeScript 7 itself yet
         // (typescript-eslint/typescript-eslint#10940). Replace it with `projectService: true`
-        // once typescript-eslint supports TypeScript 7, and fold packages/galaxy-lint-deps back
-        // into this package's devDependencies.
+        // once typescript-eslint supports TypeScript 7, fold packages/galaxy-lint-deps back into
+        // this package's devDependencies, and drop the `typescript` ignore in
+        // .github/dependabot.yml.
         projectService: { EXPERIMENTAL_backend: "tsgo" },
         tsconfigRootDir: import.meta.dirname,
       },
