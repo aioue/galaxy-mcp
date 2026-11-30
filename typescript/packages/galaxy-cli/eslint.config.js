@@ -1,24 +1,14 @@
-// ESLint is not installed or run yet. It waits for typescript-eslint to support TypeScript 7
-// (typescript-eslint/typescript-eslint#10940); until then CI runs Prettier only. This config is
-// kept, with its `eslint-disable` comments in src/auth, ready for that day. To turn ESLint on:
-//   - add these devDependencies to this package (the versions that were locked when it was
-//     last run): eslint ^10.13.0 (10.15.0), typescript-eslint ^8.74.0 (8.74.0),
-//     eslint-plugin-n ^18.5.0 (18.5.0), eslint-plugin-regexp ^3.3.1 (3.3.3) and
-//     @vitest/eslint-plugin ^1.6.28 (1.6.28);
-//   - add the script `"lint": "eslint --max-warnings 0"` here and `"lint": "pnpm -r --if-present lint"`
-//     in typescript/package.json;
-//   - add a "Lint (ESLint)" step (`pnpm lint`) back to .github/workflows/agent-tools-tests.yml.
-// While typescript-eslint cannot load TypeScript 7, it needed a pnpmfile giving it its own
-// TypeScript 6 and `projectService: { EXPERIMENTAL_backend: "tsgo" }`. Dependabot never fetches a
-// pnpmfile, which broke its lockfiles, so check whether the version you install loads TypeScript 7
-// itself first.
-
 // Lint and format cover the `gxy auth` code only: src/auth, test/auth and test/support. The
 // other files here are not listed in any `files` glob, so ESLint never looks at them.
-import tseslint from "typescript-eslint";
-import regexp from "eslint-plugin-regexp";
-import nodePlugin from "eslint-plugin-n";
-import vitest from "@vitest/eslint-plugin";
+//
+// The plugins come from the workspace package `galaxy-lint-deps`, not from this package's own
+// dependencies. typescript-eslint cannot load TypeScript 7 yet
+// (typescript-eslint/typescript-eslint#10940), and pnpm resolves its `typescript` peer dependency
+// from the package that depends on it. This
+// package is on TypeScript 7, so the plugins live in a package of their own, pinned to TypeScript 6
+// (`typescript`) and 7.1 beta (`@typescript/native`, for the `tsgo` backend below). That needs only
+// package.json files, which Dependabot reads, and no pnpmfile.
+import { tseslint, regexp, nodePlugin, vitest } from "@galaxyproject/galaxy-lint-deps";
 
 // The auth scope is listed here and in .prettierignore (which alone sets Prettier's scope). ESLint
 // has no way to read that file, so a new auth directory needs an entry in both.
@@ -49,7 +39,12 @@ export default tseslint.config(
     languageOptions: {
       parserOptions: {
         // test/tsconfig.json extends tsconfig.test.json, so the tests have a project too.
-        projectService: true,
+        // The `tsgo` backend is typescript-eslint's experimental way of reading TypeScript 7.1's
+        // native compiler; typescript-eslint cannot load TypeScript 7 itself yet
+        // (typescript-eslint/typescript-eslint#10940). Replace it with `projectService: true`
+        // once typescript-eslint supports TypeScript 7, and fold packages/galaxy-lint-deps back
+        // into this package's devDependencies.
+        projectService: { EXPERIMENTAL_backend: "tsgo" },
         tsconfigRootDir: import.meta.dirname,
       },
     },
