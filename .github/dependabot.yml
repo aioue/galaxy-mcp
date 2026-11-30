@@ -24,8 +24,9 @@ updates:
         update-types: ["version-update:semver-major"]
       # typescript-eslint cannot load TypeScript 7 yet (typescript-eslint/typescript-eslint#10940),
       # so packages/galaxy-lint-deps pins TypeScript 6.0.3 for it. This stops Dependabot moving that
-      # pin to 7, which would break lint; it also means TypeScript majors for the rest of the
-      # workspace are updated by hand meanwhile. Remove this entry, and fold galaxy-lint-deps back
+      # pin to 7, which would break lint. Dependabot treats `typescript` as one dependency at its
+      # lowest version (6.0.3), so this likely holds back TypeScript 7.x updates for the rest of the
+      # workspace too: update those by hand meanwhile. Remove this entry, and fold galaxy-lint-deps back
       # into galaxy-cli's devDependencies, once a typescript-eslint release supports TypeScript 7
       # (its `typescript` peer range then admits 7).
       - dependency-name: "typescript"
