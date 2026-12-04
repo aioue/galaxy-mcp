@@ -578,6 +578,22 @@ foreach ($c in @(${lines.map(([id, line]) => `[pscustomobject]@{ id = '${id}'; l
     expect(got.get("top")!.values).toEqual(["auth"]);
   });
 
+  // In Windows passing, npm's .ps1 shim is what runs, and it hands the words to node.exe in
+  // Standard, so the empty word must go as it is even though a .cmd sits beside it. Get-Command
+  // answers here as Windows does for npm's layout, so this runs on any host; the real shim is the
+  // next test, on Windows.
+  it.skipIf(!ok)("sends the empty word as it is when the program found first is a .ps1 script, in Windows passing", async () => {
+    const prelude = `$PSNativeCommandArgumentPassing = 'Windows'
+function global:Get-Command {
+  [CmdletBinding()] param([Parameter(Position = 0)] [string]$Name, [string]$CommandType)
+  if ($CommandType -eq 'Application') { [pscustomobject]@{ CommandType = 'Application'; Source = 'C:\\npm\\gxy.cmd' } }
+  else { [pscustomobject]@{ CommandType = 'ExternalScript'; Source = 'C:\\npm\\gxy.ps1' } }
+}`;
+    const got = await run("gxy", [["subs", "gxy auth "], ["top", "gxy "]], prelude);
+    expect(got.get("subs")!.values.sort()).toEqual(["env", "headers", "help", "login", "logout", "status", "token"]);
+    expect(got.get("top")!.values).toContain("auth");
+  });
+
   // npm installs a global program as a .cmd and a .ps1 shim, and PowerShell prefers the .ps1. It
   // forwards \`$args\`, and a bare \`--\` never gets into \`$args\`: the binder takes it as the end of
   // parameters. Without the \`--\`, the flags in the line would be read as flags of \`__complete\`.
