@@ -1,0 +1,38 @@
+# Throwaway: runs the TypeScript checks of main on Windows, to compare with feat/gxy-api, which upstream CI does not.
+# Lives only on aioue/galaxy-mcp's ci/windows-gxy-api branch; not part of any PR.
+name: Windows check (main, for comparison)
+
+on:
+  push:
+    branches: [ci/windows-main]
+  workflow_dispatch:
+
+defaults:
+  run:
+    working-directory: typescript
+
+jobs:
+  check:
+    name: windows (Node ${{ matrix.node }})
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ["22.19.0", "26"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: typescript/package.json
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+          cache: pnpm
+          cache-dependency-path: typescript/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm -r typecheck
+      - name: Test galaxy-cli
+        run: pnpm --filter @galaxyproject/galaxy-cli test
+      - name: Test galaxy-ops
+        run: pnpm --filter @galaxyproject/galaxy-ops test
+      - run: pnpm -r build
