@@ -6,197 +6,107 @@ on:
   workflow_dispatch:
 
 jobs:
-  gnome-prompt:
-    if: false
+  gnome:
     runs-on: ubuntu-26.04
     steps:
+      - uses: actions/checkout@v7
       - name: Install
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends gnome-keyring libsecret-tools dbus-x11 xvfb xdotool imagemagick x11-utils metacity >/dev/null
+          sudo apt-get install -y -qq --no-install-recommends gnome-keyring libsecret-tools dbus-x11 xvfb xdotool imagemagick x11-utils metacity libpam-gnome-keyring pamtester xdg-utils >/dev/null
           sudo apt-get install -y -qq --no-install-recommends gcr gcr4 >/dev/null 2>&1 || true
-          ls /usr/libexec | grep -i gcr || true
-          gnome-keyring-daemon --version
-      - name: Real unlock dialog under Xvfb, password typed with xdotool
+          mkdir -p /tmp/kr && cp .github/probe/k.mjs /tmp/kr/ && cd /tmp/kr && npm init -y >/dev/null && npm i --silent @napi-rs/keyring@2.1.2
+          gnome-keyring-daemon --version | head -1; dpkg -l gcr gcr4 libpam-gnome-keyring 2>/dev/null | grep ^ii | awk '{print $2, $3}'
+          Xvfb :99 -screen 0 1280x800x24 >/dev/null 2>&1 &
+          sleep 2; DISPLAY=:99 metacity --replace >/dev/null 2>&1 &
+          sleep 1
+      - name: A keyring on disk, then a daemon that never had the password (L10 shape), prompt answered
+        continue-on-error: true
+        run: |
+          dbus-run-session -- .github/probe/gnome.sh seed
+          dbus-run-session -- .github/probe/gnome.sh autologin 2>&1 | grep -v -E "dbind-WARNING|Gcr-WARNING|^$"
+      - name: The prompt dismissed three ways (L3f shape)
+        continue-on-error: true
+        run: |
+          dbus-run-session -- bash -c '
+            rm -rf ~/.local/share/keyrings
+            echo -n throwaway | gnome-keyring-daemon --unlock --components=secrets >/dev/null
+            for how in escape cancel closewin; do echo "--- $how"; .github/probe/gnome.sh $how; done
+          ' 2>&1 | grep -v -E "dbind-WARNING|Gcr-WARNING|^$"
+      - name: PAM unlock without a greeter (L6 shape)
+        continue-on-error: true
+        run: |
+          echo "$USER:throwaway" | sudo chpasswd
+          printf 'auth required pam_unix.so\nauth optional pam_gnome_keyring.so\naccount required pam_permit.so\nsession optional pam_gnome_keyring.so auto_start\n' | sudo tee /etc/pam.d/gxyprobe >/dev/null
+          dbus-run-session -- .github/probe/gnome.sh pam 2>&1 | grep -v -E "dbind-WARNING|Gcr-WARNING|^$"
+          pkill -u "$USER" -f gnome-keyring-daemon || true
+      - name: A unit of the user manager as the second session (L7 shape)
         continue-on-error: true
         run: |
           mkdir -p shots
-          Xvfb :99 -screen 0 1280x800x24 & sleep 2
-          export DISPLAY=:99
-          metacity --replace >/dev/null 2>&1 & sleep 1
-          dbus-run-session -- bash -euo pipefail -c '
-            rm -rf ~/.local/share/keyrings
-            eval "$(echo -n throwaway | gnome-keyring-daemon --unlock --components=secrets)"
-            eval "$(gnome-keyring-daemon --start --components=secrets)"
-            echo -n s3cret | secret-tool store --label=probe service probe account a
-            gdbus call --session --dest org.freedesktop.secrets --object-path /org/freedesktop/secrets \
-              --method org.freedesktop.Secret.Service.Lock "[\"/org/freedesktop/secrets/collection/login\"]"
-            echo "locked; now a lookup, which should raise the prompt"
-            ( secret-tool lookup service probe account a > /tmp/out 2>/tmp/err; echo "lookup exit $?" > /tmp/rc ) &
-            sleep 4
-            import -window root shots/1-prompt.png || true
-            echo "windows:"; xdotool search --onlyvisible --name "." 2>/dev/null | while read w; do echo "  $w $(xdotool getwindowname $w)"; done
-            w=$(xdotool search --onlyvisible --name "Unlock|Keyring|keyring" | head -1 || true)
-            echo "prompt window: ${w:-none}"
-            if [ -n "$w" ]; then
-              xdotool windowactivate --sync "$w" || xdotool windowfocus --sync "$w" || true
-              xdotool type --delay 50 throwaway; xdotool key Return
-            fi
-            sleep 3
-            import -window root shots/2-after.png || true
-            cat /tmp/rc 2>/dev/null || echo "lookup still waiting"
-            echo "secret read back: $(cat /tmp/out 2>/dev/null)"; cat /tmp/err || true
-            test "$(cat /tmp/out)" = s3cret && echo "RESULT: prompt answered by typed password: YES"
-          '
-      - name: Escape on the dialog
+          dbus-run-session -- .github/probe/gnome.sh seed >/dev/null 2>&1
+          .github/probe/sys.sh logind 2>&1 | grep -v -E "dbind-WARNING|Gcr-WARNING|^$"
+      - name: The system opener (D1, D12 shape)
         continue-on-error: true
-        run: |
-          export DISPLAY=:99
-          dbus-run-session -- bash -euo pipefail -c '
-            rm -rf ~/.local/share/keyrings
-            eval "$(echo -n throwaway | gnome-keyring-daemon --unlock --components=secrets)"
-            echo -n s3cret | secret-tool store --label=probe service probe account a
-            gdbus call --session --dest org.freedesktop.secrets --object-path /org/freedesktop/secrets \
-              --method org.freedesktop.Secret.Service.Lock "[\"/org/freedesktop/secrets/collection/login\"]"
-            start=$(date +%s)
-            ( secret-tool lookup service probe account a > /tmp/out2; echo "lookup exit $?" > /tmp/rc2 ) &
-            sleep 3
-            w=$(xdotool search --onlyvisible --name "Unlock|Keyring|keyring" | head -1 || true)
-            echo "prompt window: ${w:-none}"
-            [ -n "$w" ] && { xdotool windowactivate --sync "$w" || true; xdotool key Escape; }
-            sleep 1; import -window root shots/3-after-escape.png || true
-            for i in 1 2 3 4 5 6 7 8; do [ -f /tmp/rc2 ] && break; sleep 1; done
-            cat /tmp/rc2 || echo "still waiting after Escape"; echo "after $(( $(date +%s) - start )) s"
-            echo "windows now:"; xdotool search --onlyvisible --name "." 2>/dev/null | while read w; do echo "  $w $(xdotool getwindowname $w)"; done
-            if [ ! -f /tmp/rc2 ]; then w=$(xdotool search --onlyvisible --name "Unlock" | head -1); [ -n "$w" ] && { xdotool mousemove --window "$w" 470 183 click 1; sleep 3; cat /tmp/rc2 || echo "still waiting after clicking Cancel"; }; fi
-          '
+        run: .github/probe/sys.sh xdg
       - uses: actions/upload-artifact@v6
         if: always()
         with: { name: gnome-shots, path: shots }
 
-  kde-wallet:
+  kde:
     runs-on: ubuntu-26.04
     steps:
+      - uses: actions/checkout@v7
       - name: Install
         run: |
           sudo apt-get update -qq
-          apt-cache policy kwallet6 | head -3
-          sudo apt-get install -y -qq --no-install-recommends kwallet6 libqca-qt6-plugins qt6-qpa-plugins libsecret-tools dbus-x11 xvfb xdotool imagemagick x11-utils metacity >/dev/null
-          dpkg -L kwallet6 | grep -E "bin/|dbus-1" || true
-      - name: ksecretd under Xvfb, wallet created through its own dialog
+          sudo apt-get install -y -qq --no-install-recommends kwallet6 libqca-qt6-plugins qt6-qpa-plugins libsecret-tools dbus-x11 xvfb xdotool imagemagick x11-utils metacity wmctrl >/dev/null
+          apt-cache search pam-kwallet
+          mkdir -p /tmp/kr && cp .github/probe/k.mjs /tmp/kr/ && cd /tmp/kr && npm init -y >/dev/null && npm i --silent @napi-rs/keyring@2.1.2
+          mkdir -p ~/.config
+          printf '[Wallet]\nClose When Idle=false\nClose on Screensaver=false\nDefault Wallet=kdewallet\nEnabled=true\nFirst Use=false\nIdle Timeout=10\nLaunch Manager=false\nLeave Manager Open=false\nPrompt on Open=false\nUse One Wallet=true\n\n[org.freedesktop.secrets]\napiEnabled=true\n' > ~/.config/kwalletrc
+          Xvfb :99 -screen 0 1280x800x24 >/dev/null 2>&1 &
+          sleep 2; DISPLAY=:99 metacity --replace >/dev/null 2>&1 &
+          sleep 1
+      - name: The wallet made and opened as pam_kwallet does it, then closed, then its dialog answered and escaped
         continue-on-error: true
         run: |
-          mkdir -p shots ~/.config
-          cat > ~/.config/kwalletrc <<'EOT'
-          [Wallet]
-          Close When Idle=false
-          Default Wallet=kdewallet
-          Enabled=true
-          First Use=false
-          Launch Manager=false
-          Prompt on Open=false
-          Use One Wallet=true
-
-          [org.freedesktop.secrets]
-          apiEnabled=true
-          EOT
-          Xvfb :99 -screen 0 1280x800x24 & sleep 2
-          export DISPLAY=:99
-          metacity --replace >/dev/null 2>&1 & sleep 1
-          dbus-run-session -- bash -uo pipefail -c '
-            QT_QPA_PLATFORM=xcb QT_DEBUG_PLUGINS=0 ksecretd > /tmp/ksecretd.log 2>&1 & sleep 3
-            echo "ksecretd log:"; cat /tmp/ksecretd.log
-            ( echo -n s3cret | timeout 60 secret-tool store --label=probe service probe account a; echo "store exit $?" > /tmp/rc ) &
-            sleep 6
-            import -window root shots/1-first-store.png || true
-            echo "windows:"; xdotool search --onlyvisible --name "." 2>/dev/null | while read w; do echo "  $w $(xdotool getwindowname $w)"; done
-            w=$(xdotool search --onlyvisible --name "Wallet|wallet|KDE" | head -1 || true)
-            echo "dialog: ${w:-none}"
-            if [ -n "$w" ]; then
-              xdotool windowactivate --sync "$w" || true
-              xdotool type --delay 50 throwaway; xdotool key Tab; xdotool type --delay 50 throwaway; xdotool key Return
-            fi
-            sleep 4; import -window root shots/2-after.png || true
-            echo "windows now:"; xdotool search --onlyvisible --name "." 2>/dev/null | while read w; do echo "  $w $(xdotool getwindowname $w)"; done
-            cat /tmp/rc 2>/dev/null || echo "store still waiting"
-            echo "read back: $(timeout 20 secret-tool lookup service probe account a)"
-            gdbus call --session --dest org.kde.ksecretd --object-path /ksecretd --method org.kde.KWallet.isOpen kdewallet || true
-            echo "--- close the wallet (how the rig locks it), then a store, which should prompt"
-            gdbus call --session --dest org.kde.ksecretd --object-path /ksecretd --method org.kde.KWallet.close kdewallet true || true
-            gdbus call --session --dest org.kde.ksecretd --object-path /ksecretd --method org.kde.KWallet.isOpen kdewallet || true
-            echo "lookup while closed: [$(timeout 10 secret-tool lookup service probe account a)]"
-            rm -f /tmp/rc3; ( echo -n s3cret2 | timeout 60 secret-tool store --label=probe service probe account a; echo "store exit $?" > /tmp/rc3 ) &
-            sleep 5; import -window root shots/3-closed-store.png || true
-            echo "windows:"; xdotool search --onlyvisible --name "." 2>/dev/null | while read w; do echo "  $w $(xdotool getwindowname $w)"; done
-            w=$(xdotool search --onlyvisible --name "Wallet|wallet|KDE" | head -1 || true); echo "dialog: ${w:-none}"
-            if [ -n "$w" ]; then xdotool windowactivate --sync "$w" || true; xdotool type --delay 50 throwaway; xdotool key Return; fi
-            sleep 4; import -window root shots/4-after-unlock.png || true
-            cat /tmp/rc3 2>/dev/null || echo "store still waiting"
-            echo "read back: $(timeout 20 secret-tool lookup service probe account a)"
-            echo "ksecretd log:"; tail -20 /tmp/ksecretd.log; ksecretd --version 2>/dev/null || ls /usr/bin | grep -i -E "ksecret|kwallet"
-          '
+          dbus-run-session -- bash -c '
+            for step in pamlogin locked-type locked-escape; do echo "=== $step"; .github/probe/kde.sh $step; done
+          ' 2>&1 | grep -v -E "^$"
+          pkill ksecretd || true
+      - name: The same through D-Bus pamOpen
+        continue-on-error: true
+        run: dbus-run-session -- .github/probe/kde.sh dbuspam
       - uses: actions/upload-artifact@v6
         if: always()
         with: { name: kde-shots, path: shots }
 
   kvm:
-    if: false
     runs-on: ubuntu-26.04
     steps:
-      - run: |
-          ls -l /dev/kvm || echo "no /dev/kvm"
-          nproc; free -g; df -h / /mnt 2>/dev/null
-          grep -c -E "vmx|svm" /proc/cpuinfo || true
-          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 >/dev/null && sudo chmod 666 /dev/kvm && \
-            timeout 20 qemu-system-x86_64 -enable-kvm -nographic -m 256 -no-reboot -kernel /boot/vmlinuz-$(uname -r) -append "console=ttyS0 panic=-1" 2>&1 | grep -m3 -E "KVM|Hypervisor|Linux version" || true
+      - uses: actions/checkout@v7
+      - run: .github/probe/sys.sh kvm
 
-  windows-desktop:
-    if: false
+  windows:
     runs-on: windows-latest
     steps:
-      - name: Session, desktop, Edge, focus and keystrokes
-        continue-on-error: true
+      - uses: actions/checkout@v7
+      - name: Install
         shell: pwsh
         run: |
-          "session id: " + [System.Diagnostics.Process]::GetCurrentProcess().SessionId
-          "user: " + (whoami)
-          "interactive: " + [Environment]::UserInteractive
-          "explorer running: " + [bool](Get-Process explorer -ErrorAction SilentlyContinue)
-          quser 2>&1
-          "Edge: " + (Test-Path "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe")
-          "https handler: " + (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice' -ErrorAction SilentlyContinue).ProgId
-          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds; "screen: $($b.Width)x$($b.Height)"
-          New-Item -ItemType Directory shots | Out-Null
-          try { $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height; [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size); $bmp.Save("shots\1-desktop.png"); "screenshot: ok" } catch { "screenshot failed: $_" }
-          # A console of its own, then focus it and type into it, as W5e and W8 do.
-          $p = Start-Process cmd.exe -ArgumentList '/k title PROBE & set /p X=type: & echo got [%X%] > "%TEMP%\probe.txt"' -PassThru
-          Start-Sleep 3
-          $p.Refresh(); "console window handle: $($p.MainWindowHandle)"
-          $ws = New-Object -ComObject WScript.Shell
-          "AppActivate: " + $ws.AppActivate($p.Id)
-          Start-Sleep 1
-          [System.Windows.Forms.SendKeys]::SendWait("hello{ENTER}")
-          Start-Sleep 2
-          "typed into the console: " + (Get-Content "$env:TEMP\probe.txt" -ErrorAction SilentlyContinue)
-          try { [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size); $bmp.Save("shots\2-console.png") } catch {}
-          # SendKeys ^c to node in a focused console of its own, as W5e does
-          $js = "process.on('SIGINT',()=>{require('fs').writeFileSync(process.env.TEMP+'/sigint.txt','got SIGINT');process.exit(130)});console.log('waiting');setInterval(()=>{},1000)"
-          $n = Start-Process node -ArgumentList '-e', ('"' + $js + '"') -PassThru
-          Start-Sleep 3; [System.Windows.Forms.SendKeys]::SendWait("^c"); Start-Sleep 2
-          "node got Ctrl-C: " + (Get-Content "$env:TEMP\sigint.txt" -ErrorAction SilentlyContinue) + " exited: " + $n.HasExited
-          try { [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size); $bmp.Save("shots\2b-node.png") } catch {}
-          $p2 = Start-Process cmd.exe -ArgumentList '/k title PROBE2 & ping -n 30 127.0.0.1' -PassThru
-          Start-Sleep 3; "AppActivate 2: " + $ws.AppActivate($p2.Id); Start-Sleep 1
-          [System.Windows.Forms.SendKeys]::SendWait("^c"); Start-Sleep 2
-          "ping still running after ^c: " + [bool](Get-CimInstance Win32_Process -Filter "ParentProcessId=$($p2.Id) and Name='PING.EXE'")
-          # Edge opens a URL and shows a window
-          New-Item -Force 'HKLM:\SOFTWARE\Policies\Microsoft\Edge' | Out-Null
-          Set-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Edge' HideFirstRunExperience 1 -Type DWord
-          Get-Process msedge -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 2
-          Start-Process "https://example.org"; Start-Sleep 8
-          "Edge windows: " + ((Get-Process msedge -ErrorAction SilentlyContinue | Where-Object MainWindowHandle -ne 0 | ForEach-Object MainWindowTitle) -join ' | ')
-          try { [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size); $bmp.Save("shots\3-edge.png") } catch {}
+          New-Item -ItemType Directory -Force C:\probe | Out-Null
+          Copy-Item .github\probe\k.mjs, .github\probe\pty.mjs C:\probe\
+          Push-Location C:\probe
+          npm init -y | Out-Null
+          $t = Get-Date
+          npm i --silent node-pty "@napi-rs/keyring@2.1.2" 2>&1 | Select-Object -Last 5
+          "npm install took $([int]((Get-Date) - $t).TotalSeconds) s; node-pty " + (Get-Content node_modules\node-pty\package.json | ConvertFrom-Json).version
+          Pop-Location
+      - name: Consoles, ConPTY and a second logon session
+        continue-on-error: true
+        shell: pwsh
+        run: .github\probe\win.ps1
       - uses: actions/upload-artifact@v6
         if: always()
         with: { name: windows-shots, path: shots }
