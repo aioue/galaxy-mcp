@@ -6,16 +6,13 @@ on:
   workflow_dispatch:
 
 jobs:
-  gxy:
-    name: gxy (${{ matrix.desktop }})
+  contract:
+    name: contract (${{ matrix.leg }})
     runs-on: ubuntu-26.04
     strategy:
       fail-fast: false
       matrix:
-        desktop: [kde]
-    env:
-      DISPLAY: ":99"
-      QT_QPA_PLATFORM: xcb
+        leg: [kde-xvfb, kde-offscreen, gnome-locked-display]
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
@@ -29,38 +26,47 @@ jobs:
       - name: Install
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends libsecret-tools dbus-x11 xvfb xdotool imagemagick x11-utils metacity wmctrl >/dev/null
-          if [ "${{ matrix.desktop }}" = gnome ]; then
-            sudo apt-get install -y -qq --no-install-recommends gnome-keyring gcr gcr4 >/dev/null
-          else
-            sudo apt-get install -y -qq --no-install-recommends kwallet6 libqca-qt6-plugins qt6-qpa-plugins >/dev/null
-            mkdir -p ~/.config
-            printf '[Wallet]\nClose When Idle=false\nClose on Screensaver=false\nDefault Wallet=kdewallet\nEnabled=true\nFirst Use=false\nIdle Timeout=10\nLaunch Manager=false\nLeave Manager Open=false\nPrompt on Open=false\nUse One Wallet=true\n\n[org.freedesktop.secrets]\napiEnabled=true\n' > ~/.config/kwalletrc
-          fi
-          mkdir -p /tmp/kr && cp .github/probe/k.mjs /tmp/kr/ && (cd /tmp/kr && npm init -y >/dev/null && npm i --silent @napi-rs/keyring@2.1.2)
+          sudo apt-get install -y -qq --no-install-recommends libsecret-tools dbus dbus-x11 xvfb xdotool metacity >/dev/null
+          case "${{ matrix.leg }}" in
+            kde-*)
+              sudo apt-get install -y -qq --no-install-recommends kwallet6 libqca-qt6-plugins qt6-qpa-plugins >/dev/null
+              mkdir -p ~/.config
+              printf '[Wallet]\nClose When Idle=false\nDefault Wallet=kdewallet\nEnabled=true\nFirst Use=false\nLaunch Manager=false\nPrompt on Open=false\nUse One Wallet=true\n\n[org.freedesktop.secrets]\napiEnabled=true\n' > ~/.config/kwalletrc ;;
+            *) sudo apt-get install -y -qq --no-install-recommends gnome-keyring gcr gcr4 >/dev/null ;;
+          esac
           (cd typescript && pnpm install --frozen-lockfile >/dev/null)
-          Xvfb :99 -screen 0 1280x800x24 >/dev/null 2>&1 &
-          sleep 2; metacity --replace >/dev/null 2>&1 &
-          sleep 1
-      - name: gxy against the real dialog
-        continue-on-error: true
-        timeout-minutes: 12
+      - name: PR 300's contract test, unchanged
+        timeout-minutes: 10
         run: |
-          export PROBE_SCRIPT="$PWD/.github/probe/gxy.sh" PROBE_DESKTOP="${{ matrix.desktop }}"
-          dbus-run-session -- bash -c '
-            if [ "$PROBE_DESKTOP" = gnome ]; then
-              rm -rf ~/.local/share/keyrings
-              echo -n throwaway | gnome-keyring-daemon --unlock --components=secrets >/dev/null
+          case "${{ matrix.leg }}" in
+            kde-offscreen) export QT_QPA_PLATFORM=offscreen ;;
+            *) Xvfb :99 -screen 0 1280x800x24 >/dev/null 2>&1 & sleep 2; export DISPLAY=:99 QT_QPA_PLATFORM=xcb; metacity --replace >/dev/null 2>&1 & sleep 1 ;;
+          esac
+          export LEG="${{ matrix.leg }}"
+          dbus-run-session -- bash -uo pipefail -c '
+            cd typescript
+            if [ "$LEG" = gnome-locked-display ]; then
+              rm -f "$HOME"/.local/share/keyrings/*
+              echo -n throwaway | gnome-keyring-daemon --unlock >/dev/null
+              MODE=locked
             else
-              .github/probe/kde.sh dbuspam
+              rm -rf ~/.local/share/kwalletd
+              (ksecretd >/tmp/ksecretd.log 2>&1 &)
+              sleep 3
+              HASH=$(python3 -c "
+          import hashlib, os
+          d = os.path.expanduser(\"~/.local/share/kwalletd\"); os.makedirs(d, exist_ok=True)
+          salt = os.urandom(56); open(d + \"/kdewallet.salt\", \"wb\").write(salt)
+          print(\"[\" + \",\".join(\"0x%02x\" % b for b in hashlib.pbkdf2_hmac(\"sha512\", b\"throwaway\", salt, 50000, 56)) + \"]\")")
+              gdbus call --session --dest org.kde.ksecretd --object-path /ksecretd --method org.kde.KWallet.pamOpen kdewallet "$HASH" 0
+              gdbus call --session --dest org.kde.ksecretd --object-path /ksecretd --method org.kde.KWallet.isOpen kdewallet
+              MODE=1
             fi
-            cd typescript/packages/galaxy-cli
-            PROBE_BUS="$DBUS_SESSION_BUS_ADDRESS" pnpm exec vitest run test/auth/probe.int.test.ts 2>&1 | tail -15
+            GXY_KEYRING_CONTRACT=$MODE GXY_KEYRING_CONTRACT_BUS="$DBUS_SESSION_BUS_ADDRESS" \
+              pnpm --filter @galaxyproject/galaxy-cli test:keyring 2>&1 | tail -60
+            echo "vitest exit ${PIPESTATUS[0]}"
+            if [ -n "${DISPLAY:-}" ]; then echo "dialogs left on screen: $(xdotool search --onlyvisible --name "Unlock|KDE Wallet" 2>/dev/null | wc -l)"; fi
           '
-          echo "::group::probe log"; cat /tmp/gxy-probe.log; echo "::endgroup::"
-      - uses: actions/upload-artifact@v6
-        if: always()
-        with: { name: "gxy-shots-${{ matrix.desktop }}", path: shots }
 
   kvm:
     if: false
@@ -74,6 +80,7 @@ jobs:
         with: { name: kvm-shots, path: shots }
 
   windows:
+    if: false
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
