@@ -6,69 +6,66 @@ on:
   workflow_dispatch:
 
 jobs:
-  gnome:
-    if: false
+  gxy:
+    name: gxy (${{ matrix.desktop }})
     runs-on: ubuntu-26.04
-    env:
-      DISPLAY: ":99"
-    steps:
-      - uses: actions/checkout@v7
-      - name: Install
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends gnome-keyring libsecret-tools dbus-x11 xvfb xdotool imagemagick x11-utils metacity libpam-gnome-keyring pamtester xdg-utils >/dev/null
-          sudo apt-get install -y -qq --no-install-recommends gcr gcr4 >/dev/null 2>&1 || true
-          mkdir -p /tmp/kr && cp .github/probe/k.mjs /tmp/kr/ && cd /tmp/kr && npm init -y >/dev/null && npm i --silent @napi-rs/keyring@2.1.2
-          gnome-keyring-daemon --version | head -1; dpkg -l gcr gcr4 libpam-gnome-keyring 2>/dev/null | grep ^ii | awk '{print $2, $3}'
-          Xvfb :99 -screen 0 1280x800x24 >/dev/null 2>&1 &
-          sleep 2; DISPLAY=:99 metacity --replace >/dev/null 2>&1 &
-          sleep 1
-      - name: A keyring on disk, then a daemon that never had the password (L10 shape), prompt answered
-        continue-on-error: true
-        run: |
-          dbus-run-session -- .github/probe/gnome.sh seed
-          dbus-run-session -- .github/probe/gnome.sh autologin 2>&1 | grep -v -E "dbind-WARNING|Gcr-WARNING|^$"
-      - name: The prompt dismissed three ways (L3f shape)
-        continue-on-error: true
-        run: |
-          dbus-run-session -- bash -c '
-            rm -rf ~/.local/share/keyrings
-            echo -n throwaway | gnome-keyring-daemon --unlock --components=secrets >/dev/null
-            for how in escape cancel closewin; do echo "--- $how"; .github/probe/gnome.sh $how; done
-          ' 2>&1 | grep -v -E "dbind-WARNING|Gcr-WARNING|^$"
-      - uses: actions/upload-artifact@v6
-        if: always()
-        with: { name: gnome-shots, path: shots }
-
-  kde:
-    runs-on: ubuntu-26.04
+    strategy:
+      fail-fast: false
+      matrix:
+        desktop: [gnome, kde]
     env:
       DISPLAY: ":99"
       QT_QPA_PLATFORM: xcb
     steps:
       - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: typescript/package.json
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26"
+          cache: pnpm
+          cache-dependency-path: typescript/pnpm-lock.yaml
       - name: Install
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends kwallet6 libqca-qt6-plugins qt6-qpa-plugins libsecret-tools dbus-x11 xvfb xdotool imagemagick x11-utils metacity wmctrl >/dev/null
-          apt-cache search pam-kwallet
-          mkdir -p /tmp/kr && cp .github/probe/k.mjs /tmp/kr/ && cd /tmp/kr && npm init -y >/dev/null && npm i --silent @napi-rs/keyring@2.1.2
-          mkdir -p ~/.config
-          printf '[Wallet]\nClose When Idle=false\nClose on Screensaver=false\nDefault Wallet=kdewallet\nEnabled=true\nFirst Use=false\nIdle Timeout=10\nLaunch Manager=false\nLeave Manager Open=false\nPrompt on Open=false\nUse One Wallet=true\n\n[org.freedesktop.secrets]\napiEnabled=true\n' > ~/.config/kwalletrc
+          sudo apt-get install -y -qq --no-install-recommends libsecret-tools dbus-x11 xvfb xdotool imagemagick x11-utils metacity wmctrl >/dev/null
+          if [ "${{ matrix.desktop }}" = gnome ]; then
+            sudo apt-get install -y -qq --no-install-recommends gnome-keyring gcr gcr4 >/dev/null
+          else
+            sudo apt-get install -y -qq --no-install-recommends kwallet6 libqca-qt6-plugins qt6-qpa-plugins >/dev/null
+            mkdir -p ~/.config
+            printf '[Wallet]\nClose When Idle=false\nClose on Screensaver=false\nDefault Wallet=kdewallet\nEnabled=true\nFirst Use=false\nIdle Timeout=10\nLaunch Manager=false\nLeave Manager Open=false\nPrompt on Open=false\nUse One Wallet=true\n\n[org.freedesktop.secrets]\napiEnabled=true\n' > ~/.config/kwalletrc
+          fi
+          mkdir -p /tmp/kr && cp .github/probe/k.mjs /tmp/kr/ && (cd /tmp/kr && npm init -y >/dev/null && npm i --silent @napi-rs/keyring@2.1.2)
+          (cd typescript && pnpm install --frozen-lockfile >/dev/null)
           Xvfb :99 -screen 0 1280x800x24 >/dev/null 2>&1 &
-          sleep 2; DISPLAY=:99 metacity --replace >/dev/null 2>&1 &
+          sleep 2; metacity --replace >/dev/null 2>&1 &
           sleep 1
-      - name: The wallet made and opened as pam_kwallet does it, then closed, then its dialog answered and escaped
+      - name: The wizard and xdotool
+        if: matrix.desktop == 'kde'
         continue-on-error: true
-        timeout-minutes: 6
+        timeout-minutes: 3
+        run: dbus-run-session -- .github/probe/kde.sh wizard
+      - name: gxy against the real dialog
+        continue-on-error: true
+        timeout-minutes: 12
         run: |
+          export PROBE_SCRIPT="$PWD/.github/probe/gxy.sh" PROBE_DESKTOP="${{ matrix.desktop }}"
           dbus-run-session -- bash -c '
-            for step in dbuspam locked-type locked-escape; do echo "=== $step"; .github/probe/kde.sh $step; done
-          ' 2>&1
-          pkill ksecretd || true
+            if [ "$PROBE_DESKTOP" = gnome ]; then
+              rm -rf ~/.local/share/keyrings
+              echo -n throwaway | gnome-keyring-daemon --unlock --components=secrets >/dev/null
+            else
+              .github/probe/kde.sh dbuspam
+            fi
+            cd typescript/packages/galaxy-cli
+            PROBE_BUS="$DBUS_SESSION_BUS_ADDRESS" pnpm exec vitest run test/auth/probe.int.test.ts 2>&1 | tail -15
+          '
+          echo "::group::probe log"; cat /tmp/gxy-probe.log; echo "::endgroup::"
       - uses: actions/upload-artifact@v6
         if: always()
-        with: { name: kde-shots, path: shots }
+        with: { name: "gxy-shots-${{ matrix.desktop }}", path: shots }
 
   kvm:
     if: false
@@ -82,6 +79,7 @@ jobs:
         with: { name: kvm-shots, path: shots }
 
   windows:
+    if: false
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7

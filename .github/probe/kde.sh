@@ -29,6 +29,21 @@ since() { python3 -c "import sys,time; print(round(time.time()-float(sys.argv[1]
 waitfile() { for _ in $(seq 1 $(($2 * 2))); do [ -s "$1" ] && return 0; sleep 0.5; done; return 1; }
 
 case "$1" in
+wizard)
+  # No wallet yet: a write raises the creation wizard. Why does xdotool not find it by name?
+  rm -rf ~/.local/share/kwalletd
+  (ksecretd >/tmp/ksecretd-w.log 2>&1 &)
+  sleep 3
+  (echo -n x | timeout 20 secret-tool store --label=probe service probe account a >/dev/null 2>&1 &)
+  sleep 6
+  wininfo
+  echo "xdotool --name . (not onlyvisible): $(xdotool search --name "." 2>&1 | tr '\n' ' ')"
+  for w in $(xwininfo -root -tree 2>/dev/null | grep -i "wallet" | grep -o -E "0x[0-9a-f]+" | sort -u); do
+    echo "  $w: $(xwininfo -id "$w" 2>/dev/null | grep -E "Map State|Override" | tr -s ' ' | tr '\n' ';') $(xprop -id "$w" WM_NAME _NET_WM_NAME WM_STATE 2>&1 | tr '\n' ';' | cut -c1-200)"
+  done
+  echo "LC_ALL=${LC_ALL:-unset} LANG=${LANG:-unset}"
+  pkill ksecretd; pkill secret-tool
+  ;;
 pamlogin)
   # What pam_kwallet does at login, without PAM: hand ksecretd the password's hash on a pipe and the
   # session's environment on a socket (ksecretd --pam-login <pipe fd> <socket fd>).
