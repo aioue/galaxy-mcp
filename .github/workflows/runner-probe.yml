@@ -1,8 +1,8 @@
 # Throwaway: what can hosted runners do that the desktop rig does today? Not for upstream.
-name: runner-probe
+name: runner-probe-2
 on:
   push:
-    branches: [ci/runner-probe]
+    branches: [ci/runner-probe-2]
   workflow_dispatch:
 
 jobs:
