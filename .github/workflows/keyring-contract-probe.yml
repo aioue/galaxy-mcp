@@ -1,0 +1,112 @@
+# Throwaway: does gxy's keyring contract test run on GitHub's hosted runners? Not for merging.
+# It answers, for each OS: is there a credential store a runner can write to, what kind of logon
+# is the job, and (Linux) what a locked collection does when there is nobody to unlock it.
+name: Keyring contract probe (throwaway)
+
+on:
+  push:
+    branches: [ci/keyring-contract-probe]
+
+defaults:
+  run:
+    working-directory: typescript
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: typescript/package.json
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26"
+          cache: pnpm
+          cache-dependency-path: typescript/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - name: Install gnome-keyring
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gnome-keyring dbus dbus-x11 libsecret-tools
+          gnome-keyring-daemon --version
+          dpkg-query -W gnome-keyring libsecret-tools dbus gcr 2>/dev/null || true
+      - name: Contract, keyring unlocked
+        run: |
+          dbus-run-session -- bash -euo pipefail -c '
+            rm -f "$HOME"/.local/share/keyrings/*
+            echo -n test | gnome-keyring-daemon --unlock
+            export GXY_KEYRING_CONTRACT=1 GXY_KEYRING_CONTRACT_BUS="$DBUS_SESSION_BUS_ADDRESS"
+            cd packages/galaxy-cli
+            pnpm exec vitest run test/auth/keyring-contract.int.test.ts
+          '
+      - name: Contract, collection locked (a session of its own)
+        if: ${{ !cancelled() }}
+        run: |
+          dbus-run-session -- bash -euo pipefail -c '
+            rm -f "$HOME"/.local/share/keyrings/*
+            echo -n test | gnome-keyring-daemon --unlock
+            export GXY_KEYRING_CONTRACT=1 GXY_KEYRING_CONTRACT_LOCK=1 GXY_KEYRING_CONTRACT_BUS="$DBUS_SESSION_BUS_ADDRESS"
+            cd packages/galaxy-cli
+            pnpm exec vitest run test/auth/keyring-contract.int.test.ts -t "login collection locked"
+          '
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Who the job runs as, and in what kind of logon
+        shell: pwsh
+        working-directory: .
+        run: |
+          whoami /all
+          Write-Host '--- query session'
+          query session
+          Write-Host '--- logon sessions'
+          Get-CimInstance Win32_LogonSession | Sort-Object StartTime |
+            Format-Table LogonId, LogonType, AuthenticationPackage, StartTime -AutoSize | Out-String -Width 200
+          Write-Host '--- this process'
+          $p = Get-Process -Id $PID
+          "session id $($p.SessionId); interactive: $([Environment]::UserInteractive)"
+          Write-Host '--- cmdkey /list'
+          cmdkey /list
+          $global:LASTEXITCODE = 0
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: typescript/package.json
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26"
+          cache: pnpm
+          cache-dependency-path: typescript/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - name: Contract
+        working-directory: typescript/packages/galaxy-cli
+        env:
+          GXY_KEYRING_CONTRACT: "1"
+        run: pnpm exec vitest run test/auth/keyring-contract.int.test.ts
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Which keychain, and is it unlocked
+        working-directory: .
+        run: |
+          security list-keychains
+          security default-keychain
+          security show-keychain-info "$(security default-keychain | tr -d ' "')" || true
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: typescript/package.json
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26"
+          cache: pnpm
+          cache-dependency-path: typescript/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - name: Contract
+        working-directory: typescript/packages/galaxy-cli
+        env:
+          GXY_KEYRING_CONTRACT: "1"
+        run: pnpm exec vitest run test/auth/keyring-contract.int.test.ts
