@@ -1,4 +1,4 @@
-# Throwaway: what can hosted runners do that the desktop rig does today? Not for upstream.
+# Throwaway: can hosted runners run the desktop rig's remaining cases, with the built gxy? Not for upstream.
 name: runner-probe-2
 on:
   push:
@@ -8,105 +8,124 @@ on:
 jobs:
   gnome:
     runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    env:
+      DISPLAY: ":99"
     steps:
       - uses: actions/checkout@v7
-      - name: Install
+      - uses: pnpm/action-setup@v6
+        with: { package_json_file: typescript/package.json }
+      - uses: actions/setup-node@v7
+        with: { node-version: "26", cache: pnpm, cache-dependency-path: typescript/pnpm-lock.yaml }
+      - name: Build gxy
+        working-directory: typescript
         run: |
+          start=$(date +%s)
+          pnpm install --frozen-lockfile >/dev/null
+          pnpm --filter "@galaxyproject/galaxy-cli..." build >/dev/null
+          echo "install + build: $(( $(date +%s) - start )) s"; ls packages/galaxy-cli/dist
+      - name: Desktop packages, Xvfb, a window manager
+        run: |
+          start=$(date +%s)
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends gnome-keyring libsecret-tools dbus-x11 xvfb xdotool imagemagick x11-utils metacity libpam-gnome-keyring pamtester xdg-utils >/dev/null
-          sudo apt-get install -y -qq --no-install-recommends gcr gcr4 >/dev/null 2>&1 || true
-          mkdir -p /tmp/kr && cp .github/probe/k.mjs /tmp/kr/ && cd /tmp/kr && npm init -y >/dev/null && npm i --silent @napi-rs/keyring@2.1.2
-          gnome-keyring-daemon --version | head -1; dpkg -l gcr gcr4 libpam-gnome-keyring 2>/dev/null | grep ^ii | awk '{print $2, $3}'
+          sudo apt-get install -y -qq --no-install-recommends gnome-keyring libsecret-tools dbus-x11 xvfb xdotool imagemagick x11-utils metacity xterm libpam-gnome-keyring pamtester xdg-utils gcr >/dev/null
+          echo "apt: $(( $(date +%s) - start )) s; gnome-keyring $(gnome-keyring-daemon --version | head -1)"
           Xvfb :99 -screen 0 1280x800x24 >/dev/null 2>&1 &
-          sleep 2; DISPLAY=:99 metacity --replace >/dev/null 2>&1 &
+          sleep 2; metacity --replace >/dev/null 2>&1 &
           sleep 1
-      - name: A keyring on disk, then a daemon that never had the password (L10 shape), prompt answered
-        continue-on-error: true
-        run: |
-          dbus-run-session -- .github/probe/gnome.sh seed
-          dbus-run-session -- .github/probe/gnome.sh autologin 2>&1 | grep -v -E "dbind-WARNING|Gcr-WARNING|^$"
-      - name: The prompt dismissed three ways (L3f shape)
-        continue-on-error: true
-        run: |
-          dbus-run-session -- bash -c '
-            rm -rf ~/.local/share/keyrings
-            echo -n throwaway | gnome-keyring-daemon --unlock --components=secrets >/dev/null
-            for how in escape cancel closewin; do echo "--- $how"; .github/probe/gnome.sh $how; done
-          ' 2>&1 | grep -v -E "dbind-WARNING|Gcr-WARNING|^$"
-      - name: PAM unlock without a greeter (L6 shape)
-        continue-on-error: true
-        run: |
-          echo "$USER:throwaway" | sudo chpasswd
-          printf 'auth required pam_unix.so\nauth optional pam_gnome_keyring.so\naccount required pam_permit.so\nsession optional pam_gnome_keyring.so auto_start\n' | sudo tee /etc/pam.d/gxyprobe >/dev/null
-          dbus-run-session -- .github/probe/gnome.sh pam 2>&1 | grep -v -E "dbind-WARNING|Gcr-WARNING|^$"
-          pkill -u "$USER" -f gnome-keyring-daemon || true
-      - name: A unit of the user manager as the second session (L7 shape)
-        continue-on-error: true
-        run: |
-          mkdir -p shots
-          dbus-run-session -- .github/probe/gnome.sh seed >/dev/null 2>&1
-          .github/probe/sys.sh logind 2>&1 | grep -v -E "dbind-WARNING|Gcr-WARNING|^$"
-      - name: The system opener (D1, D12 shape)
-        continue-on-error: true
-        run: .github/probe/sys.sh xdg
+      - name: Cases (dbus-run-session, gcr-prompter on Xvfb)
+        timeout-minutes: 12
+        run: dbus-run-session -- bash .github/probe2/gnome.sh 2>&1 | grep -a -v -E "dbind-WARNING|Gcr-WARNING|^\s*$"
+      - name: L6 shape (PAM unlocks the existing login keyring)
+        timeout-minutes: 3
+        run: dbus-run-session -- bash .github/probe2/sessions.sh L6 2>&1 | grep -a -v -E "dbind-WARNING|^\s*$"
+      - name: L7 shapes (a unit of the user manager)
+        timeout-minutes: 4
+        run: bash .github/probe2/sessions.sh L7 2>&1 | grep -a -v -E "dbind-WARNING|^\s*$"
       - uses: actions/upload-artifact@v6
         if: always()
         with: { name: gnome-shots, path: shots }
 
-  kde:
+  gnome-shell:
     runs-on: ubuntu-26.04
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
-      - name: Install
+      - uses: pnpm/action-setup@v6
+        with: { package_json_file: typescript/package.json }
+      - uses: actions/setup-node@v7
+        with: { node-version: "26", cache: pnpm, cache-dependency-path: typescript/pnpm-lock.yaml }
+      - name: Build gxy
+        working-directory: typescript
+        run: pnpm install --frozen-lockfile >/dev/null && pnpm --filter "@galaxyproject/galaxy-cli..." build >/dev/null
+      - name: gnome-shell
         run: |
+          start=$(date +%s)
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends gnome-shell gnome-keyring libsecret-tools dbus-x11 >/dev/null
+          echo "apt: $(( $(date +%s) - start )) s"
+      - name: Real gnome-shell, headless
+        timeout-minutes: 8
+        run: dbus-run-session -- bash .github/probe2/gshell.sh 2>&1 | grep -a -v -E "dbind-WARNING|^\s*$"
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with: { name: gnome-shell-shots, path: shots }
+
+  kde:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 25
+    env:
+      DISPLAY: ":99"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+        with: { package_json_file: typescript/package.json }
+      - uses: actions/setup-node@v7
+        with: { node-version: "26", cache: pnpm, cache-dependency-path: typescript/pnpm-lock.yaml }
+      - name: Build gxy
+        working-directory: typescript
+        run: pnpm install --frozen-lockfile >/dev/null && pnpm --filter "@galaxyproject/galaxy-cli..." build >/dev/null
+      - name: KDE packages, Xvfb
+        run: |
+          start=$(date +%s)
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends kwallet6 libqca-qt6-plugins qt6-qpa-plugins libsecret-tools dbus-x11 xvfb xdotool imagemagick x11-utils metacity wmctrl >/dev/null
-          apt-cache search pam-kwallet
-          mkdir -p /tmp/kr && cp .github/probe/k.mjs /tmp/kr/ && cd /tmp/kr && npm init -y >/dev/null && npm i --silent @napi-rs/keyring@2.1.2
-          mkdir -p ~/.config
-          printf '[Wallet]\nClose When Idle=false\nClose on Screensaver=false\nDefault Wallet=kdewallet\nEnabled=true\nFirst Use=false\nIdle Timeout=10\nLaunch Manager=false\nLeave Manager Open=false\nPrompt on Open=false\nUse One Wallet=true\n\n[org.freedesktop.secrets]\napiEnabled=true\n' > ~/.config/kwalletrc
+          echo "apt: $(( $(date +%s) - start )) s"
           Xvfb :99 -screen 0 1280x800x24 >/dev/null 2>&1 &
-          sleep 2; DISPLAY=:99 metacity --replace >/dev/null 2>&1 &
+          sleep 2; metacity --replace >/dev/null 2>&1 &
           sleep 1
-      - name: The wallet made and opened as pam_kwallet does it, then closed, then its dialog answered and escaped
-        continue-on-error: true
-        run: |
-          dbus-run-session -- bash -c '
-            for step in pamlogin locked-type locked-escape; do echo "=== $step"; .github/probe/kde.sh $step; done
-          ' 2>&1 | grep -v -E "^$"
-          pkill ksecretd || true
-      - name: The same through D-Bus pamOpen
-        continue-on-error: true
-        run: dbus-run-session -- .github/probe/kde.sh dbuspam
+      - name: Cases (ksecretd)
+        timeout-minutes: 10
+        run: dbus-run-session -- bash .github/probe2/kde.sh 2>&1 | grep -a -v -E "^\s*$"
       - uses: actions/upload-artifact@v6
         if: always()
         with: { name: kde-shots, path: shots }
 
-  kvm:
-    runs-on: ubuntu-26.04
-    steps:
-      - uses: actions/checkout@v7
-      - run: .github/probe/sys.sh kvm
-
   windows:
     runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
     steps:
       - uses: actions/checkout@v7
-      - name: Install
-        shell: pwsh
+      - uses: pnpm/action-setup@v6
+        with: { package_json_file: typescript/package.json }
+      - uses: actions/setup-node@v7
+        with: { node-version: "26", cache: pnpm, cache-dependency-path: typescript/pnpm-lock.yaml }
+      - name: Build gxy, and node-pty for the probe
         run: |
-          New-Item -ItemType Directory -Force C:\probe | Out-Null
-          Copy-Item .github\probe\k.mjs, .github\probe\pty.mjs C:\probe\
-          Push-Location C:\probe
-          npm init -y | Out-Null
           $t = Get-Date
-          npm i --silent node-pty "@napi-rs/keyring@2.1.2" 2>&1 | Select-Object -Last 5
-          "npm install took $([int]((Get-Date) - $t).TotalSeconds) s; node-pty " + (Get-Content node_modules\node-pty\package.json | ConvertFrom-Json).version
+          Push-Location typescript
+          pnpm install --frozen-lockfile | Out-Null
+          pnpm --filter "@galaxyproject/galaxy-cli..." build | Out-Null
           Pop-Location
-      - name: Consoles, ConPTY and a second logon session
-        continue-on-error: true
-        shell: pwsh
-        run: .github\probe\win.ps1
+          New-Item -ItemType Directory -Force C:\probe | Out-Null
+          Push-Location C:\probe; npm init -y | Out-Null; npm i --silent node-pty 2>&1 | Select-Object -Last 3; Pop-Location
+          "install + build: $([int]((Get-Date) - $t).TotalSeconds) s"
+      - name: Cases
+        timeout-minutes: 15
+        run: .github\probe2\win.ps1
       - uses: actions/upload-artifact@v6
         if: always()
-        with: { name: windows-shots, path: shots }
+        with: { name: windows-shots, path: C:\probe\shots }
