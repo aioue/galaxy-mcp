@@ -4,6 +4,7 @@
 set -uo pipefail
 D=$1
 PW=throwaway
+export DISPLAY=:99
 since() { python3 -c "import sys,time; print(round(time.time()-float(sys.argv[1]),1))" "$1"; }
 if [ "$D" = gnome ]; then RE="Unlock"; else RE="KDE Wallet"; fi
 K="timeout 30 node /tmp/kr/k.mjs"
