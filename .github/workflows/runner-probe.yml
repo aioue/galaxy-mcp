@@ -7,6 +7,7 @@ on:
 
 jobs:
   gnome:
+    if: false
     runs-on: ubuntu-26.04
     env:
       DISPLAY: ":99"
@@ -59,16 +60,18 @@ jobs:
           sleep 1
       - name: The wallet made and opened as pam_kwallet does it, then closed, then its dialog answered and escaped
         continue-on-error: true
+        timeout-minutes: 6
         run: |
           dbus-run-session -- bash -c '
             for step in dbuspam locked-type locked-escape; do echo "=== $step"; .github/probe/kde.sh $step; done
-          ' 2>&1 | grep -v -E "^$"
+          ' 2>&1
           pkill ksecretd || true
       - uses: actions/upload-artifact@v6
         if: always()
         with: { name: kde-shots, path: shots }
 
   kvm:
+    if: false
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7

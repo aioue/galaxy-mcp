@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # KDE wallet (ksecretd) probes, run inside dbus-run-session. $1 = step.
 set -uo pipefail
-K="node /tmp/kr/k.mjs"
+K="timeout 75 node /tmp/kr/k.mjs"
 export DISPLAY=:99 QT_QPA_PLATFORM=xcb
 mkdir -p shots
-kw() { gdbus call --session --dest org.kde.ksecretd --object-path /ksecretd --method "org.kde.KWallet.$1" "${@:2}" 2>&1; }
+kw() { timeout 10 gdbus call --session --dest org.kde.ksecretd --object-path /ksecretd --method "org.kde.KWallet.$1" "${@:2}" 2>&1; }
 wininfo() {
   echo "xdotool --name .:"; xdotool search --onlyvisible --name "." 2>/dev/null | while read -r w; do echo "  $w $(xdotool getwindowname "$w")"; done
   echo "wmctrl -l:"; wmctrl -l 2>&1 | sed 's/^/  /'
@@ -103,15 +103,17 @@ locked-type | locked-escape)
   sleep 1
   t1=$(date +%s.%N)
   if [ "$1" = locked-type ]; then xdotool type --delay 50 throwaway; xdotool key Return; else xdotool key Escape; fi
-  if waitfile /tmp/k.out 25; then
+  if waitfile /tmp/k.out 70; then
     echo "$1: the call returned $(since "$t1") s after: $(cat /tmp/k.out)"
   else
-    echo "$1: the call is STILL WAITING 25 s after"
+    echo "$1: the call is STILL WAITING 70 s after"
   fi
   import -window root "shots/kde-$1-after.png" || true
   echo "isOpen: $(kw isOpen kdewallet)"
-  echo "get: $($K get gxy:probe fake-user)"
   pkill -f "k.mjs set" || true
+  echo "a second write straight after: $(timeout 8 node /tmp/kr/k.mjs set gxy:probe fake-user again || echo "no answer in 8 s")"
+  import -window root "shots/kde-$1-second-write.png" || true
+  wmctrl -l 2>&1 | sed "s/^/  window: /"
   echo "ksecretd log tail:"; tail -5 /tmp/ksecretd.log
   ;;
 esac
