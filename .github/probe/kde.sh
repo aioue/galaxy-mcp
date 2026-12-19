@@ -9,9 +9,12 @@ wininfo() {
   echo "xdotool --name .:"; xdotool search --onlyvisible --name "." 2>/dev/null | while read -r w; do echo "  $w $(xdotool getwindowname "$w")"; done
   echo "wmctrl -l:"; wmctrl -l 2>&1 | sed 's/^/  /'
   echo "xwininfo tree (named):"; xwininfo -root -tree 2>/dev/null | grep -E '^\s+0x' | grep -v "has no name" | sed 's/^/  /' | head -20
-  for w in $(xdotool search --onlyvisible --class "ksecretd|kwallet" 2>/dev/null); do
-    echo "  class match $w: $(xprop -id "$w" WM_NAME _NET_WM_NAME WM_CLASS _NET_WM_WINDOW_TYPE 2>&1 | tr '\n' ';')"
+  for w in $(wmctrl -l 2>/dev/null | cut -d' ' -f1); do
+    echo "  props $w: $(xprop -id "$w" WM_NAME _NET_WM_NAME WM_CLASS 2>&1 | tr '\n' ';')"
+    echo "  xdotool getwindowname $w: [$(xdotool getwindowname "$w" 2>&1)]"
   done
+  echo "xdotool --class ksecretd: $(xdotool search --onlyvisible --class ksecretd 2>&1 | tr '\n' ' ')"
+  echo "xdotool --name Wallet (not onlyvisible): $(xdotool search --name Wallet 2>&1 | tr '\n' ' ')"
 }
 dialog() { # seconds: the id of the wallet's window, however it can be found
   local w=""
@@ -73,7 +76,7 @@ PY
 dbuspam)
   # The same through D-Bus, if ksecretd offers pamOpen there.
   rm -rf ~/.local/share/kwalletd
-  (ksecretd >/tmp/ksecretd2.log 2>&1 &)
+  (ksecretd >/tmp/ksecretd.log 2>&1 &)
   sleep 3
   gdbus introspect --session --dest org.kde.ksecretd --object-path /ksecretd 2>&1 | grep -i -A4 "pamOpen" || echo "no pamOpen on D-Bus"
   HASH=$(python3 -c '

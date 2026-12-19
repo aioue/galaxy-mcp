@@ -8,6 +8,8 @@ on:
 jobs:
   gnome:
     runs-on: ubuntu-26.04
+    env:
+      DISPLAY: ":99"
     steps:
       - uses: actions/checkout@v7
       - name: Install
@@ -33,28 +35,15 @@ jobs:
             echo -n throwaway | gnome-keyring-daemon --unlock --components=secrets >/dev/null
             for how in escape cancel closewin; do echo "--- $how"; .github/probe/gnome.sh $how; done
           ' 2>&1 | grep -v -E "dbind-WARNING|Gcr-WARNING|^$"
-      - name: PAM unlock without a greeter (L6 shape)
-        continue-on-error: true
-        run: |
-          echo "$USER:throwaway" | sudo chpasswd
-          printf 'auth required pam_unix.so\nauth optional pam_gnome_keyring.so\naccount required pam_permit.so\nsession optional pam_gnome_keyring.so auto_start\n' | sudo tee /etc/pam.d/gxyprobe >/dev/null
-          dbus-run-session -- .github/probe/gnome.sh pam 2>&1 | grep -v -E "dbind-WARNING|Gcr-WARNING|^$"
-          pkill -u "$USER" -f gnome-keyring-daemon || true
-      - name: A unit of the user manager as the second session (L7 shape)
-        continue-on-error: true
-        run: |
-          mkdir -p shots
-          dbus-run-session -- .github/probe/gnome.sh seed >/dev/null 2>&1
-          .github/probe/sys.sh logind 2>&1 | grep -v -E "dbind-WARNING|Gcr-WARNING|^$"
-      - name: The system opener (D1, D12 shape)
-        continue-on-error: true
-        run: .github/probe/sys.sh xdg
       - uses: actions/upload-artifact@v6
         if: always()
         with: { name: gnome-shots, path: shots }
 
   kde:
     runs-on: ubuntu-26.04
+    env:
+      DISPLAY: ":99"
+      QT_QPA_PLATFORM: xcb
     steps:
       - uses: actions/checkout@v7
       - name: Install
@@ -72,12 +61,9 @@ jobs:
         continue-on-error: true
         run: |
           dbus-run-session -- bash -c '
-            for step in pamlogin locked-type locked-escape; do echo "=== $step"; .github/probe/kde.sh $step; done
+            for step in dbuspam locked-type locked-escape; do echo "=== $step"; .github/probe/kde.sh $step; done
           ' 2>&1 | grep -v -E "^$"
           pkill ksecretd || true
-      - name: The same through D-Bus pamOpen
-        continue-on-error: true
-        run: dbus-run-session -- .github/probe/kde.sh dbuspam
       - uses: actions/upload-artifact@v6
         if: always()
         with: { name: kde-shots, path: shots }
@@ -86,7 +72,11 @@ jobs:
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7
-      - run: .github/probe/sys.sh kvm
+      - run: .github/probe/kvm-gdm.sh
+        timeout-minutes: 25
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with: { name: kvm-shots, path: shots }
 
   windows:
     runs-on: windows-latest
@@ -100,9 +90,8 @@ jobs:
           Push-Location C:\probe
           npm init -y | Out-Null
           $t = Get-Date
-          npm i --silent node-pty "@napi-rs/keyring@2.1.2" 2>&1 | Select-Object -Last 5
-          "npm install took $([int]((Get-Date) - $t).TotalSeconds) s; node-pty " + (Get-Content node_modules\node-pty\package.json | ConvertFrom-Json).version
-          Pop-Location
+          npm i --silent "@napi-rs/keyring@2.1.2" 2>&1 | Select-Object -Last 5
+                Pop-Location
       - name: Consoles, ConPTY and a second logon session
         continue-on-error: true
         shell: pwsh
