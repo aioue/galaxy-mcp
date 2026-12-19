@@ -5,9 +5,11 @@ set -uo pipefail
 D=$1
 PW=throwaway
 since() { python3 -c "import sys,time; print(round(time.time()-float(sys.argv[1]),1))" "$1"; }
-wins() { wmctrl -l 2>/dev/null | grep -i -E "unlock|wallet" | cut -d' ' -f1 | sort -u | tr '\n' ' '; }
+if [ "$D" = gnome ]; then RE="Unlock"; else RE="KDE Wallet"; fi
+K="timeout 30 node /tmp/kr/k.mjs"
+wins() { xdotool search --onlyvisible --name "$RE" 2>/dev/null | sort -u | tr '\n' ' '; }
 act() { # window, type|escape
-  wmctrl -i -a "$1" 2>/dev/null; sleep 0.3
+  xdotool windowactivate --sync "$1" 2>/dev/null || true
   if [ "$2" = type ]; then xdotool type --delay 40 "$PW"; xdotool key Return; else xdotool key Escape; fi
 }
 clear_dialogs() { for _ in 1 2 3 4 5; do local w; w=$(wins); [ -z "$w" ] && return; for x in $w; do act "$x" escape; sleep 0.8; done; done; }
@@ -21,14 +23,14 @@ lock() {
 }
 unlock() { # through the dialog, raised by a throwaway write
   clear_dialogs
-  (echo -n x | timeout 30 secret-tool store --label=unlock service gxy:unlock username u >/dev/null 2>&1 &)
+  ($K set gxy:unlock u x >/dev/null 2>&1 &)
   local w=""
   for _ in $(seq 1 20); do w=$(wins); [ -n "$w" ] && break; sleep 0.5; done
   [ -n "$w" ] && act "${w%% *}" type
   sleep 2
   clear_dialogs
 }
-entry() { timeout 10 secret-tool lookup service "gxy:$URL" username fake-user 2>/dev/null; }
+entry() { $K get "gxy:$URL" fake-user 2>/dev/null; }
 scenario() { # name, first|every, token, config dir
   local name=$1 mode=$2 cfg="$WORK/$4"
   printf %s "$3" >"$WORK/tok"
@@ -59,11 +61,11 @@ scenario "E1 L3f, no entry for the host" first "$TOK_A" e1
 
 # E2: L3f with an entry already there for this host and user (one an earlier login left behind).
 unlock
-echo -n old-token | secret-tool store --label=old service "gxy:$URL" username fake-user
+$K set "gxy:$URL" fake-user old-token
 echo "  entry before E2: [$(entry)]"
 lock
 scenario "E2 L3f, an old entry for the host and user" first "$TOK_A" e2
-unlock; echo "  entry after E2: [$(entry)]"; timeout 10 secret-tool clear service "gxy:$URL" username fake-user
+unlock; echo "  entry after E2: [$(entry)]"; $K delete "gxy:$URL" fake-user >/dev/null
 
 # E3 and E4: L3g, a login over a keyring login.
 for m in first every; do
@@ -72,6 +74,6 @@ for m in first every; do
   echo "  seeded: $(grep -E "storage:" "$WORK/e3$m/hosts.yml" | tr -s ' ')"
   lock
   scenario "E3 L3g, Escape on the $m dialog(s)" "$m" "$TOK_B" "e3$m"
-  unlock; echo "  entry after: [$(entry)]"; timeout 10 secret-tool clear service "gxy:$URL" username fake-user
+  unlock; echo "  entry after: [$(entry)]"; $K delete "gxy:$URL" fake-user >/dev/null
 done
 echo "=== done"
