@@ -39,6 +39,7 @@ scenario() { # name, first|every, token, config dir
   t0=$(date +%s.%N)
   GXY_CONFIG_DIR=$cfg GXY_DEBUG=1 script -qec "$GXY auth login --host $URL --with-token < $WORK/tok" /dev/null >"$WORK/$name.out" 2>&1 &
   local pid=$!
+  (sleep 3; echo "  windows at 3 s: $(xdotool search --onlyvisible --name . 2>&1 | while read -r w; do printf '%s ' "[$(xdotool getwindowname "$w" 2>&1)]"; done)") &
   while kill -0 $pid 2>/dev/null; do
     for w in $(wins); do
       case " $seen " in *" $w "*) ;; *)

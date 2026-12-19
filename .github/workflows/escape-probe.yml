@@ -13,6 +13,9 @@ jobs:
       fail-fast: false
       matrix:
         desktop: [gnome, kde]
+    env:
+      DISPLAY: ":99"
+      QT_QPA_PLATFORM: xcb
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
@@ -36,12 +39,13 @@ jobs:
           fi
           mkdir -p /tmp/kr && cp .github/probe/k.mjs /tmp/kr/ && (cd /tmp/kr && npm init -y >/dev/null && npm i --silent @napi-rs/keyring@2.1.2)
           (cd typescript && pnpm install --frozen-lockfile >/dev/null)
+          Xvfb :99 -screen 0 1280x800x24 >/dev/null 2>&1 &
+          sleep 2; metacity --replace >/dev/null 2>&1 &
+          sleep 1
       - name: Escape on the unlock dialog
         timeout-minutes: 20
         run: |
-          Xvfb :99 -screen 0 1280x800x24 >/dev/null 2>&1 & sleep 2
-          export DISPLAY=:99 QT_QPA_PLATFORM=xcb
-          metacity --replace >/dev/null 2>&1 & sleep 1
+          xdotool getdisplaygeometry; xdotool search --onlyvisible --name . | head -3
           export PROBE_SCRIPT="$PWD/.github/probe/escape.sh" PROBE_DESKTOP="${{ matrix.desktop }}"
           dbus-run-session -- bash -c '
             if [ "$PROBE_DESKTOP" = gnome ]; then
