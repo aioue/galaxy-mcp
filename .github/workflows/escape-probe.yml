@@ -1,0 +1,63 @@
+# Throwaway: which keyring call raises each unlock dialog after an Escape. Not for upstream.
+name: escape-probe
+on:
+  push:
+    branches: [ci/runner-probe]
+  workflow_dispatch:
+
+jobs:
+  escape:
+    name: escape (${{ matrix.desktop }})
+    runs-on: ubuntu-26.04
+    strategy:
+      fail-fast: false
+      matrix:
+        desktop: [gnome, kde]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: typescript/package.json
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26"
+          cache: pnpm
+          cache-dependency-path: typescript/pnpm-lock.yaml
+      - name: Install
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libsecret-tools dbus dbus-x11 xvfb xdotool wmctrl metacity >/dev/null
+          if [ "${{ matrix.desktop }}" = kde ]; then
+            sudo apt-get install -y -qq --no-install-recommends kwallet6 libqca-qt6-plugins qt6-qpa-plugins >/dev/null
+            mkdir -p ~/.config
+            printf '[Wallet]\nClose When Idle=false\nDefault Wallet=kdewallet\nEnabled=true\nFirst Use=false\nLaunch Manager=false\nPrompt on Open=false\nUse One Wallet=true\n\n[org.freedesktop.secrets]\napiEnabled=true\n' > ~/.config/kwalletrc
+          else
+            sudo apt-get install -y -qq --no-install-recommends gnome-keyring gcr gcr4 >/dev/null
+          fi
+          (cd typescript && pnpm install --frozen-lockfile >/dev/null)
+      - name: Escape on the unlock dialog
+        timeout-minutes: 15
+        run: |
+          Xvfb :99 -screen 0 1280x800x24 >/dev/null 2>&1 & sleep 2
+          export DISPLAY=:99 QT_QPA_PLATFORM=xcb
+          metacity --replace >/dev/null 2>&1 & sleep 1
+          export PROBE_SCRIPT="$PWD/.github/probe/escape.sh" PROBE_DESKTOP="${{ matrix.desktop }}"
+          dbus-run-session -- bash -c '
+            if [ "$PROBE_DESKTOP" = gnome ]; then
+              rm -rf ~/.local/share/keyrings
+              echo -n throwaway | gnome-keyring-daemon --unlock --components=secrets >/dev/null
+            else
+              rm -rf ~/.local/share/kwalletd
+              (ksecretd >/tmp/ksecretd.log 2>&1 &)
+              sleep 3
+              HASH=$(python3 -c "
+          import hashlib, os
+          d = os.path.expanduser(\"~/.local/share/kwalletd\"); os.makedirs(d, exist_ok=True)
+          salt = os.urandom(56); open(d + \"/kdewallet.salt\", \"wb\").write(salt)
+          print(\"[\" + \",\".join(\"0x%02x\" % b for b in hashlib.pbkdf2_hmac(\"sha512\", b\"throwaway\", salt, 50000, 56)) + \"]\")")
+              gdbus call --session --dest org.kde.ksecretd --object-path /ksecretd --method org.kde.KWallet.pamOpen kdewallet "$HASH" 0
+            fi
+            cd typescript/packages/galaxy-cli
+            PROBE_BUS="$DBUS_SESSION_BUS_ADDRESS" pnpm exec vitest run test/auth/probe.int.test.ts 2>&1 | tail -8
+          '
+          cat /tmp/gxy-probe.log
