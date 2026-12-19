@@ -1,0 +1,173 @@
+# Throwaway: what can hosted runners do that the desktop rig does today? Not for upstream.
+name: runner-probe
+on:
+  push:
+    branches: [ci/runner-probe]
+  workflow_dispatch:
+
+jobs:
+  gnome-prompt:
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Install
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends gnome-keyring libsecret-tools dbus-x11 xvfb xdotool imagemagick x11-utils metacity >/dev/null
+          sudo apt-get install -y -qq --no-install-recommends gcr gcr4 >/dev/null 2>&1 || true
+          ls /usr/libexec | grep -i gcr || true
+          gnome-keyring-daemon --version
+      - name: Real unlock dialog under Xvfb, password typed with xdotool
+        continue-on-error: true
+        run: |
+          mkdir -p shots
+          Xvfb :99 -screen 0 1280x800x24 & sleep 2
+          export DISPLAY=:99
+          metacity --replace >/dev/null 2>&1 & sleep 1
+          dbus-run-session -- bash -euo pipefail -c '
+            rm -rf ~/.local/share/keyrings
+            eval "$(echo -n throwaway | gnome-keyring-daemon --unlock --components=secrets)"
+            eval "$(gnome-keyring-daemon --start --components=secrets)"
+            echo -n s3cret | secret-tool store --label=probe service probe account a
+            gdbus call --session --dest org.freedesktop.secrets --object-path /org/freedesktop/secrets \
+              --method org.freedesktop.Secret.Service.Lock "[\"/org/freedesktop/secrets/collection/login\"]"
+            echo "locked; now a lookup, which should raise the prompt"
+            ( secret-tool lookup service probe account a > /tmp/out 2>/tmp/err; echo "lookup exit $?" > /tmp/rc ) &
+            sleep 4
+            import -window root shots/1-prompt.png || true
+            echo "windows:"; xdotool search --onlyvisible --name "." 2>/dev/null | while read w; do echo "  $w $(xdotool getwindowname $w)"; done
+            w=$(xdotool search --onlyvisible --name "Unlock|Keyring|keyring" | head -1 || true)
+            echo "prompt window: ${w:-none}"
+            if [ -n "$w" ]; then
+              xdotool windowactivate --sync "$w" || xdotool windowfocus --sync "$w" || true
+              xdotool type --delay 50 throwaway; xdotool key Return
+            fi
+            sleep 3
+            import -window root shots/2-after.png || true
+            cat /tmp/rc 2>/dev/null || echo "lookup still waiting"
+            echo "secret read back: $(cat /tmp/out 2>/dev/null)"; cat /tmp/err || true
+            test "$(cat /tmp/out)" = s3cret && echo "RESULT: prompt answered by typed password: YES"
+          '
+      - name: Escape on the dialog
+        continue-on-error: true
+        run: |
+          export DISPLAY=:99
+          dbus-run-session -- bash -euo pipefail -c '
+            rm -rf ~/.local/share/keyrings
+            eval "$(echo -n throwaway | gnome-keyring-daemon --unlock --components=secrets)"
+            echo -n s3cret | secret-tool store --label=probe service probe account a
+            gdbus call --session --dest org.freedesktop.secrets --object-path /org/freedesktop/secrets \
+              --method org.freedesktop.Secret.Service.Lock "[\"/org/freedesktop/secrets/collection/login\"]"
+            start=$(date +%s)
+            ( secret-tool lookup service probe account a > /tmp/out2; echo "lookup exit $?" > /tmp/rc2 ) &
+            sleep 3
+            w=$(xdotool search --onlyvisible --name "Unlock|Keyring|keyring" | head -1 || true)
+            echo "prompt window: ${w:-none}"
+            [ -n "$w" ] && { xdotool windowactivate --sync "$w" || true; xdotool key Escape; }
+            sleep 2; cat /tmp/rc2 || echo "still waiting after Escape"; echo "after $(( $(date +%s) - start )) s"
+          '
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with: { name: gnome-shots, path: shots }
+
+  kde-wallet:
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Install
+        run: |
+          sudo apt-get update -qq
+          apt-cache policy kwallet6 | head -3
+          sudo apt-get install -y -qq --no-install-recommends kwallet6 libsecret-tools dbus-x11 xvfb xdotool imagemagick x11-utils metacity >/dev/null
+          dpkg -L kwallet6 | grep -E "bin/|dbus-1" || true
+      - name: ksecretd under Xvfb, wallet created through its own dialog
+        continue-on-error: true
+        run: |
+          mkdir -p shots ~/.config
+          cat > ~/.config/kwalletrc <<'EOT'
+          [Wallet]
+          Close When Idle=false
+          Default Wallet=kdewallet
+          Enabled=true
+          First Use=false
+          Launch Manager=false
+          Prompt on Open=false
+          Use One Wallet=true
+
+          [org.freedesktop.secrets]
+          apiEnabled=true
+          EOT
+          Xvfb :99 -screen 0 1280x800x24 & sleep 2
+          export DISPLAY=:99
+          metacity --replace >/dev/null 2>&1 & sleep 1
+          dbus-run-session -- bash -uo pipefail -c '
+            ( echo -n s3cret | timeout 60 secret-tool store --label=probe service probe account a; echo "store exit $?" > /tmp/rc ) &
+            sleep 6
+            import -window root shots/1-first-store.png || true
+            echo "windows:"; xdotool search --onlyvisible --name "." 2>/dev/null | while read w; do echo "  $w $(xdotool getwindowname $w)"; done
+            w=$(xdotool search --onlyvisible --name "Wallet|wallet|KDE" | head -1 || true)
+            echo "dialog: ${w:-none}"
+            if [ -n "$w" ]; then
+              xdotool windowactivate --sync "$w" || true
+              xdotool type --delay 50 throwaway; xdotool key Tab; xdotool type --delay 50 throwaway; xdotool key Return
+            fi
+            sleep 4; import -window root shots/2-after.png || true
+            cat /tmp/rc 2>/dev/null || echo "store still waiting"
+            echo "read back: $(timeout 20 secret-tool lookup service probe account a)"
+            busctl --user list 2>/dev/null | grep -i -E "secret|wallet" || gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus --method org.freedesktop.DBus.ListNames | tr , "\n" | grep -i -E "secret|wallet"
+            gdbus call --session --dest org.kde.ksecretd --object-path /ksecretd --method org.kde.KWallet.isOpen kdewallet || true
+            ksecretd --version 2>/dev/null || ls /usr/bin | grep -i -E "ksecret|kwallet"
+          '
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with: { name: kde-shots, path: shots }
+
+  kvm:
+    runs-on: ubuntu-26.04
+    steps:
+      - run: |
+          ls -l /dev/kvm || echo "no /dev/kvm"
+          nproc; free -g; df -h / /mnt 2>/dev/null
+          grep -c -E "vmx|svm" /proc/cpuinfo || true
+          sudo apt-get install -y -qq qemu-system-x86 >/dev/null && sudo chmod 666 /dev/kvm && \
+            timeout 20 qemu-system-x86_64 -enable-kvm -nographic -m 256 -no-reboot -kernel /boot/vmlinuz-$(uname -r) -append "console=ttyS0 panic=-1" 2>&1 | grep -m3 -E "KVM|Hypervisor|Linux version" || true
+
+  windows-desktop:
+    runs-on: windows-latest
+    steps:
+      - name: Session, desktop, Edge, focus and keystrokes
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          "session id: " + [System.Diagnostics.Process]::GetCurrentProcess().SessionId
+          "user: " + (whoami)
+          "interactive: " + [Environment]::UserInteractive
+          "explorer running: " + [bool](Get-Process explorer -ErrorAction SilentlyContinue)
+          quser 2>&1
+          "Edge: " + (Test-Path "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe")
+          "https handler: " + (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice' -ErrorAction SilentlyContinue).ProgId
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds; "screen: $($b.Width)x$($b.Height)"
+          New-Item -ItemType Directory shots | Out-Null
+          try { $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height; [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size); $bmp.Save("shots\1-desktop.png"); "screenshot: ok" } catch { "screenshot failed: $_" }
+          # A console of its own, then focus it and type into it, as W5e and W8 do.
+          $p = Start-Process cmd.exe -ArgumentList '/k title PROBE & set /p X=type: & echo got [%X%] > "%TEMP%\probe.txt"' -PassThru
+          Start-Sleep 3
+          $p.Refresh(); "console window handle: $($p.MainWindowHandle)"
+          $ws = New-Object -ComObject WScript.Shell
+          "AppActivate: " + $ws.AppActivate($p.Id)
+          Start-Sleep 1
+          [System.Windows.Forms.SendKeys]::SendWait("hello{ENTER}")
+          Start-Sleep 2
+          "typed into the console: " + (Get-Content "$env:TEMP\probe.txt" -ErrorAction SilentlyContinue)
+          try { [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size); $bmp.Save("shots\2-console.png") } catch {}
+          # SendKeys ^c to the focused console, as W5e does
+          $p2 = Start-Process cmd.exe -ArgumentList '/k title PROBE2 & ping -n 30 127.0.0.1' -PassThru
+          Start-Sleep 3; "AppActivate 2: " + $ws.AppActivate($p2.Id); Start-Sleep 1
+          [System.Windows.Forms.SendKeys]::SendWait("^c"); Start-Sleep 2
+          "ping still running after ^c: " + [bool](Get-CimInstance Win32_Process -Filter "ParentProcessId=$($p2.Id) and Name='PING.EXE'")
+          # Edge opens a URL and shows a window
+          Start-Process "https://example.org"; Start-Sleep 8
+          "Edge windows: " + ((Get-Process msedge -ErrorAction SilentlyContinue | Where-Object MainWindowHandle -ne 0 | ForEach-Object MainWindowTitle) -join ' | ')
+          try { [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size); $bmp.Save("shots\3-edge.png") } catch {}
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with: { name: windows-shots, path: shots }
