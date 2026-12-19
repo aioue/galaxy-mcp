@@ -34,19 +34,17 @@ scenario() { # name, type|escape|none, token, config dir name
   local name=$1 action=$2 cfg="$WORK/$4"
   printf %s "$3" >"$WORK/tok"
   echo "--- $name"
-  local t0 prev="" n=0 acted=""
+  local t0 seen="" n=0 acted=""
   t0=$(date +%s.%N)
   GXY_CONFIG_DIR=$cfg script -qec "$GXY auth login --host $URL --with-token < $WORK/tok" /dev/null >"$WORK/$name.out" 2>&1 &
   local pid=$!
   while kill -0 $pid 2>/dev/null; do
-    local now; now=$(wins)
-    for w in $now; do
-      case " $prev " in *" $w "*) ;; *)
-        n=$((n + 1)); echo "  dialog $n (window $w) up at $(since "$t0") s"
-        if [ -z "$acted" ] && [ "$action" != none ]; then sleep 1; act "$w" "$action"; acted=1; echo "  $action sent at $(since "$t0") s"; now=""; fi ;;
+    for w in $(wins); do
+      case " $seen " in *" $w "*) ;; *)
+        seen="$seen $w"; n=$((n + 1)); echo "  dialog $n (window $w) up at $(since "$t0") s"
+        if [ -z "$acted" ] && [ "$action" != none ]; then sleep 1; act "$w" "$action"; acted=1; echo "  $action sent at $(since "$t0") s"; fi ;;
       esac
     done
-    prev=$now
     sleep 0.3
   done
   wait $pid; local rc=$?
@@ -56,7 +54,7 @@ scenario() { # name, type|escape|none, token, config dir name
   clear_dialogs
 }
 
-echo "=== $D: gxy $($GXY --version 2>&1 | head -1)"
+echo "=== $D"
 echo "--- unlocked: login, token, logout (L1 shape)"
 printf %s "$TOK_A" | gx c0 auth login --host "$URL" --with-token 2>&1 | sed 's/^/    | /'
 echo "    token reads back: $([ "$(gx c0 auth token 2>/dev/null)" = "$TOK_A" ] && echo yes || echo NO); secret-tool: $([ "$(timeout 10 secret-tool lookup service "gxy:$URL" username fake-user)" = "$TOK_A" ] && echo yes || echo NO)"

@@ -5,7 +5,9 @@ const t0 = Date.now();
 const out = { op };
 if (process.platform === "win32") {
   try {
-    out.logon = execSync("klist").toString().match(/LogonId is (\S+)/)?.[1] ?? "?";
+    let kl = "";
+    try { kl = execSync("klist", { stdio: ["ignore", "pipe", "ignore"] }).toString(); } catch (e) { kl = String(e.stdout ?? ""); }
+    out.logon = kl.match(/LogonId is (\S+)/)?.[1] ?? "?";
     out.user = execSync("whoami").toString().trim();
   } catch (e) {
     out.logon = String(e.message);

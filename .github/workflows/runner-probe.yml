@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        desktop: [gnome, kde]
+        desktop: [kde]
     env:
       DISPLAY: ":99"
       QT_QPA_PLATFORM: xcb
@@ -42,11 +42,6 @@ jobs:
           Xvfb :99 -screen 0 1280x800x24 >/dev/null 2>&1 &
           sleep 2; metacity --replace >/dev/null 2>&1 &
           sleep 1
-      - name: The wizard and xdotool
-        if: matrix.desktop == 'kde'
-        continue-on-error: true
-        timeout-minutes: 3
-        run: dbus-run-session -- .github/probe/kde.sh wizard
       - name: gxy against the real dialog
         continue-on-error: true
         timeout-minutes: 12
@@ -79,7 +74,6 @@ jobs:
         with: { name: kvm-shots, path: shots }
 
   windows:
-    if: false
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
