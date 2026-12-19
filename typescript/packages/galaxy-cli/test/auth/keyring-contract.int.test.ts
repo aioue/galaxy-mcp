@@ -113,7 +113,12 @@ async function stored(
   const r = await tool("cmdkey", ["/list"]);
   const blocks = r.stdout.split(/\r?\n\s*\n/).filter((b) => b.includes(service));
   note("cmdkey blocks", { service, blocks });
-  return blocks.some((b) => b.includes(user)) ? "present" : null;
+  // The target is `<user>.<service>`: the whole name, so `fake-user` is not found in `fake-user2`'s.
+  return blocks.some((b) =>
+    b.split(/\r?\n/).some((l) => l.trim().endsWith(`target=${user}.${service}`)),
+  )
+    ? "present"
+    : null;
 }
 
 const hosts = (configDir: string) => readFile(join(configDir, "hosts.yml"), "utf8");
@@ -168,8 +173,7 @@ describe.skipIf(!ON)("gxy against the system's real keyring", () => {
     const doctor = await run(["doctor", "--json", "--host", url]);
     note("doctor", doctor);
     expect(doctor.exitCode, doctor.stderr).toBe(0);
-    const checks = (JSON.parse(doctor.stdout) as { checks: { id: string; status: string }[] })
-      .checks;
+    const checks = JSON.parse(doctor.stdout) as { id: string; status: string }[];
     expect(checks.find((c) => c.id === "logins")?.status).toBe("ok");
     expect(checks.find((c) => c.id === "login")?.status).toBe("ok");
 
@@ -344,9 +348,8 @@ describe.skipIf(!ON)("gxy against the system's real keyring", () => {
 
       const doctor = await run(["doctor", "--json", "--host", url]);
       note("locked: doctor", { ...doctor, lockedAfter: await locked(tool) });
-      const checks = (
-        JSON.parse(doctor.stdout || '{"checks":[]}') as { checks: { id: string; status: string }[] }
-      ).checks;
+      const checks = JSON.parse(doctor.stdout || "[]") as { id: string; status: string }[];
+      note("locked: doctor checks", { checks: checks.map((c) => `${c.id}=${c.status}`) });
       expect.soft(checks.find((c) => c.id === "logins")?.status).toBe("warn");
       expect.soft(doctor.ms).toBeLessThan(10_000);
 
