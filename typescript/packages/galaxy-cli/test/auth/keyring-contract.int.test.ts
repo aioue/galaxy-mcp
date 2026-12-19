@@ -94,7 +94,8 @@ const test = base.extend<{
 /**
  * The secret the system's own tool finds for `user` at `url`, `null` when there is none. Not
  * through gxy, so a gxy that wrote somewhere else, or read back its own cache, is found out.
- * Windows has no tool that prints a secret: there it is `"present"` when `cmdkey` lists the entry.
+ * Windows has no tool that prints a secret, and macOS's asks in a dialog first: there it is
+ * `"present"` when the entry is listed.
  */
 async function stored(
   tool: (cmd: string, args: string[]) => Promise<Ran>,
@@ -107,8 +108,10 @@ async function stored(
     return r.exitCode === 0 ? r.stdout : null;
   }
   if (process.platform === "darwin") {
-    const r = await tool("security", ["find-generic-password", "-s", service, "-a", user, "-w"]);
-    return r.exitCode === 0 ? r.stdout.trim() : null;
+    // Without `-w`: the entry is node's, and reading its secret from `security` asks the person
+    // for leave in a dialog, which on a runner nobody answers.
+    const r = await tool("security", ["find-generic-password", "-s", service, "-a", user]);
+    return r.exitCode === 0 ? "present" : null;
   }
   const r = await tool("cmdkey", ["/list"]);
   const blocks = r.stdout.split(/\r?\n\s*\n/).filter((b) => b.includes(service));
@@ -161,7 +164,7 @@ describe.skipIf(!ON)("gxy against the system's real keyring", () => {
     for (const f of await readdir(configDir))
       expect(await readFile(join(configDir, f), "utf8"), f).not.toContain(token);
     const kept = await stored(tool, url, "fake-user");
-    expect(kept).toBe(process.platform === "win32" ? "present" : token);
+    expect(kept).toBe(process.platform === "linux" ? token : "present");
 
     const tok = await run(["auth", "token"]);
     expect(tok.exitCode, tok.stderr).toBe(0);
@@ -204,7 +207,7 @@ describe.skipIf(!ON)("gxy against the system's real keyring", () => {
     }
     expect((await run(["auth", "token"])).stdout.trim()).toBe(second);
     expect(await stored(tool, url, "fake-user")).toBe(
-      process.platform === "win32" ? "present" : second,
+      process.platform === "linux" ? second : "present",
     );
     expect(await hosts(configDir)).not.toContain("token");
   }, 120_000);
@@ -230,7 +233,7 @@ describe.skipIf(!ON)("gxy against the system's real keyring", () => {
     }
     expect(await stored(tool, url, "fake-user")).toBeNull();
     expect(await stored(tool, url, "fake-user2")).toBe(
-      process.platform === "win32" ? "present" : other,
+      process.platform === "linux" ? other : "present",
     );
     const logout = await run(["auth", "logout"]);
     expect(logout.exitCode, logout.stderr).toBe(0);
@@ -353,6 +356,16 @@ describe.skipIf(!ON)("gxy against the system's real keyring", () => {
       expect.soft(checks.find((c) => c.id === "logins")?.status).toBe("warn");
       expect.soft(doctor.ms).toBeLessThan(10_000);
 
+      // The login is still the keyring's, so there is an entry logout cannot reach.
+      const logout = await run(["auth", "logout"]);
+      note("locked: auth logout", { ...logout, lockedAfter: await locked(tool) });
+      expect.soft(logout.exitCode, logout.stderr).toBe(1);
+      expect.soft(logout.stderr).toMatch(/may remain|may still be in the system keyring/);
+      expect.soft(logout.stderr).toContain(`gxy:${url}`);
+      note("locked: hosts.yml after the logout", {
+        text: await hosts(configDir).catch(() => "(none)"),
+      });
+
       const second = galaxy.issueToken({ accessToken: "fake-contract-f-000000000007" });
       const over = await run(["auth", "login", "--host", url, "--with-token"], {
         input: `${second}\n`,
@@ -364,9 +377,6 @@ describe.skipIf(!ON)("gxy against the system's real keyring", () => {
       note("locked: hosts.yml after the second login", {
         storage: /storage: (\w+)/.exec(await hosts(configDir))?.[1],
       });
-
-      const logout = await run(["auth", "logout"]);
-      note("locked: auth logout", { ...logout, lockedAfter: await locked(tool) });
 
       // A first login to another Galaxy: nothing stored for it yet, so the keyring is asked to write.
       const g2 = await startFakeGalaxy();
