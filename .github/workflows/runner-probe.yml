@@ -63,7 +63,11 @@ jobs:
             w=$(xdotool search --onlyvisible --name "Unlock|Keyring|keyring" | head -1 || true)
             echo "prompt window: ${w:-none}"
             [ -n "$w" ] && { xdotool windowactivate --sync "$w" || true; xdotool key Escape; }
-            sleep 2; cat /tmp/rc2 || echo "still waiting after Escape"; echo "after $(( $(date +%s) - start )) s"
+            sleep 1; import -window root shots/3-after-escape.png || true
+            for i in 1 2 3 4 5 6 7 8; do [ -f /tmp/rc2 ] && break; sleep 1; done
+            cat /tmp/rc2 || echo "still waiting after Escape"; echo "after $(( $(date +%s) - start )) s"
+            echo "windows now:"; xdotool search --onlyvisible --name "." 2>/dev/null | while read w; do echo "  $w $(xdotool getwindowname $w)"; done
+            if [ ! -f /tmp/rc2 ]; then w=$(xdotool search --onlyvisible --name "Unlock" | head -1); [ -n "$w" ] && { xdotool mousemove --window "$w" 470 183 click 1; sleep 3; cat /tmp/rc2 || echo "still waiting after clicking Cancel"; }; fi
           '
       - uses: actions/upload-artifact@v6
         if: always()
@@ -99,6 +103,8 @@ jobs:
           export DISPLAY=:99
           metacity --replace >/dev/null 2>&1 & sleep 1
           dbus-run-session -- bash -uo pipefail -c '
+            ksecretd > /tmp/ksecretd.log 2>&1 & sleep 3
+            echo "ksecretd log:"; cat /tmp/ksecretd.log
             ( echo -n s3cret | timeout 60 secret-tool store --label=probe service probe account a; echo "store exit $?" > /tmp/rc ) &
             sleep 6
             import -window root shots/1-first-store.png || true
@@ -110,6 +116,7 @@ jobs:
               xdotool type --delay 50 throwaway; xdotool key Tab; xdotool type --delay 50 throwaway; xdotool key Return
             fi
             sleep 4; import -window root shots/2-after.png || true
+            echo "windows now:"; xdotool search --onlyvisible --name "." 2>/dev/null | while read w; do echo "  $w $(xdotool getwindowname $w)"; done
             cat /tmp/rc 2>/dev/null || echo "store still waiting"
             echo "read back: $(timeout 20 secret-tool lookup service probe account a)"
             busctl --user list 2>/dev/null | grep -i -E "secret|wallet" || gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus --method org.freedesktop.DBus.ListNames | tr , "\n" | grep -i -E "secret|wallet"
@@ -127,7 +134,7 @@ jobs:
           ls -l /dev/kvm || echo "no /dev/kvm"
           nproc; free -g; df -h / /mnt 2>/dev/null
           grep -c -E "vmx|svm" /proc/cpuinfo || true
-          sudo apt-get install -y -qq qemu-system-x86 >/dev/null && sudo chmod 666 /dev/kvm && \
+          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 >/dev/null && sudo chmod 666 /dev/kvm && \
             timeout 20 qemu-system-x86_64 -enable-kvm -nographic -m 256 -no-reboot -kernel /boot/vmlinuz-$(uname -r) -append "console=ttyS0 panic=-1" 2>&1 | grep -m3 -E "KVM|Hypervisor|Linux version" || true
 
   windows-desktop:
@@ -159,12 +166,20 @@ jobs:
           Start-Sleep 2
           "typed into the console: " + (Get-Content "$env:TEMP\probe.txt" -ErrorAction SilentlyContinue)
           try { [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size); $bmp.Save("shots\2-console.png") } catch {}
-          # SendKeys ^c to the focused console, as W5e does
+          # SendKeys ^c to node in a focused console of its own, as W5e does
+          $js = "process.on('SIGINT',()=>{require('fs').writeFileSync(process.env.TEMP+'/sigint.txt','got SIGINT');process.exit(130)});console.log('waiting');setInterval(()=>{},1000)"
+          $n = Start-Process node -ArgumentList '-e', ('"' + $js + '"') -PassThru
+          Start-Sleep 3; [System.Windows.Forms.SendKeys]::SendWait("^c"); Start-Sleep 2
+          "node got Ctrl-C: " + (Get-Content "$env:TEMP\sigint.txt" -ErrorAction SilentlyContinue) + " exited: " + $n.HasExited
+          try { [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size); $bmp.Save("shots\2b-node.png") } catch {}
           $p2 = Start-Process cmd.exe -ArgumentList '/k title PROBE2 & ping -n 30 127.0.0.1' -PassThru
           Start-Sleep 3; "AppActivate 2: " + $ws.AppActivate($p2.Id); Start-Sleep 1
           [System.Windows.Forms.SendKeys]::SendWait("^c"); Start-Sleep 2
           "ping still running after ^c: " + [bool](Get-CimInstance Win32_Process -Filter "ParentProcessId=$($p2.Id) and Name='PING.EXE'")
           # Edge opens a URL and shows a window
+          New-Item -Force 'HKLM:\SOFTWARE\Policies\Microsoft\Edge' | Out-Null
+          Set-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Edge' HideFirstRunExperience 1 -Type DWord
+          Get-Process msedge -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 2
           Start-Process "https://example.org"; Start-Sleep 8
           "Edge windows: " + ((Get-Process msedge -ErrorAction SilentlyContinue | Where-Object MainWindowHandle -ne 0 | ForEach-Object MainWindowTitle) -join ' | ')
           try { [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size); $bmp.Save("shots\3-edge.png") } catch {}
