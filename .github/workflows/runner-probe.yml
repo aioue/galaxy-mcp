@@ -121,7 +121,7 @@ jobs:
             cat /tmp/rc 2>/dev/null || echo "store still waiting"
             echo "read back: $(timeout 20 secret-tool lookup service probe account a)"
             gdbus call --session --dest org.kde.ksecretd --object-path /ksecretd --method org.kde.KWallet.isOpen kdewallet || true
-            echo "--- close the wallet (the rig's lock), then a store, which should prompt"
+            echo "--- close the wallet (how the rig locks it), then a store, which should prompt"
             gdbus call --session --dest org.kde.ksecretd --object-path /ksecretd --method org.kde.KWallet.close kdewallet true || true
             gdbus call --session --dest org.kde.ksecretd --object-path /ksecretd --method org.kde.KWallet.isOpen kdewallet || true
             echo "lookup while closed: [$(timeout 10 secret-tool lookup service probe account a)]"
