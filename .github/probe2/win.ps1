@@ -64,8 +64,9 @@ for ($i = 0; $i -lt 50 -and -not (Get-Content C:\probe\fake.json -ErrorAction Si
 $f = Get-Content C:\probe\fake.json | ConvertFrom-Json
 $Url = $f.baseUrl; $Ctl = $f.ctlUrl
 "fake Galaxy at $Url; node $(& $Node --version); conhost default terminal: $((Get-ItemProperty 'HKCU:\Console\%%Startup' -ErrorAction SilentlyContinue).DelegationTerminal)"
-function Visits($since) { (Invoke-RestMethod "$Ctl/requests?since=$since") | Where-Object { $_.path -eq '/oauth/device' -and $_.method -eq 'GET' } | ForEach-Object { $_.userAgent.Substring(0, [Math]::Min(90, $_.userAgent.Length)) } }
+function Visits($since) { (Invoke-RestMethod "$Ctl/requests?since=$since") | Where-Object { $_.path -eq '/oauth/device' -and $_.method -eq 'GET' } | ForEach-Object { $_.userAgent } }
 function NReq { @(Invoke-RestMethod "$Ctl/requests").Count }
+function ExpireAll { foreach ($c in @((Invoke-RestMethod "$Ctl/pending").pending)) { Invoke-RestMethod -Method Post "$Ctl/expire?code=$c" | Out-Null } }
 
 "=================== W1 (pipe, Credential Manager)"
 $cfg = Fresh
@@ -80,7 +81,7 @@ Set-Content C:\probe\s4u.cmd $cmd -Encoding ascii
 $pr = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType S4U -RunLevel Highest
 Register-ScheduledTask -TaskName gxyprobe-s4u -Action (New-ScheduledTaskAction -Execute cmd.exe -Argument '/c C:\probe\s4u.cmd') -Principal $pr -Force | Out-Null
 Start-ScheduledTask gxyprobe-s4u
-for ($i = 0; $i -lt 60 -and -not (Select-String -Path C:\probe\s4u.txt -Pattern 'exit=' -Quiet -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 500 }
+for ($i = 0; $i -lt 180 -and -not (Select-String -Path C:\probe\s4u.txt -Pattern 'exit=' -Quiet -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 500 }
 '  S4U task (same user, new non-interactive logon session): ' + ((Get-Content C:\probe\s4u.txt -ErrorAction SilentlyContinue) -join ' / ')
 
 "=================== W3a: a second user, two separate interactive logon sessions (Start-Process -Credential)"
@@ -97,11 +98,13 @@ icacls $Repo /grant 'Everyone:(OI)(CI)RX' /Q | Out-Null
 Set-Content C:\probe\w3a\tok.txt $TOK_A -Encoding ascii -NoNewline
 foreach ($step in @('login', 'token')) {
   $gx = if ($step -eq 'login') { "auth login --host $Url --with-token < C:\probe\w3a\tok.txt" } else { 'auth token' }
-  $c = "@echo off`r`nset GXY_CONFIG_DIR=%LOCALAPPDATA%\gxy-probe`r`nset NO_COLOR=1`r`nwhoami /logonid > C:\probe\w3a\$step.txt`r`n`"$Node`" `"$Gxy`" $gx >> C:\probe\w3a\$step.txt 2>&1`r`necho exit=%ERRORLEVEL% >> C:\probe\w3a\$step.txt`r`n"
+  $c = "@echo off`r`nset GXY_CONFIG_DIR=%LOCALAPPDATA%\gxy-probe`r`nset NO_COLOR=1`r`nwhoami > C:\probe\w3a\$step.txt`r`nwhoami /logonid >> C:\probe\w3a\$step.txt`r`n`"$Node`" `"$Gxy`" $gx >> C:\probe\w3a\$step.txt 2>&1`r`necho exit=%ERRORLEVEL% >> C:\probe\w3a\$step.txt`r`n"
   Set-Content "C:\probe\w3a\$step.cmd" $c -Encoding ascii
-  try {
-    Start-Process cmd.exe -ArgumentList "/c C:\probe\w3a\$step.cmd" -Credential $cred -LoadUserProfile -WorkingDirectory C:\probe\w3a -WindowStyle Hidden -Wait -ErrorAction Stop
-  } catch { "  $step : Start-Process failed: $_" }
+  $tn = "gxyprobe-$step"
+  Register-ScheduledTask -TaskName $tn -Action (New-ScheduledTaskAction -Execute cmd.exe -Argument "/c C:\probe\w3a\$step.cmd") -User "$env:COMPUTERNAME\gxyprobe" -Password $pw -RunLevel Limited -Force | Out-Null
+  Start-ScheduledTask $tn
+  for ($i = 0; $i -lt 120 -and -not (Select-String -Path "C:\probe\w3a\$step.txt" -Pattern 'exit=' -Quiet -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 500 }
+  "  task state: " + (Get-ScheduledTask $tn).State + "; last result: " + (Get-ScheduledTaskInfo $tn).LastTaskResult
   "  $step : " + ((Get-Content "C:\probe\w3a\$step.txt" -ErrorAction SilentlyContinue) -join ' / ')
 }
 
@@ -125,7 +128,7 @@ Check 'exit 0' ($r.exit -eq 0)
 Check 'never echoed' (-not ($r.plain -match 'fake-smoke'))
 Check 'stored as meant' ((Cred 'fake-user') -like "$TOK_A*") (Cred 'fake-user')
 $cfg = Fresh
-$r = Drive @{ cmd = 'cmd.exe'; args = @('/c', "`"$Node`" `"$Gxy`" auth login --host $Url --with-token 2> C:\probe\w8.err"); steps = @(@{ sleep = 3000 }); timeout = 20 }
+$r = Drive @{ cmd = 'cmd.exe'; args = @('/c', $Node, $Gxy, 'auth', 'login', '--host', $Url, '--with-token', '2>C:\probe\w8.err'); steps = @(@{ sleep = 3000 }); timeout = 20 }
 Check '2>file: exit 64' ($r.exit -eq 64) ("stderr file: " + (Get-Content C:\probe\w8.err -Raw))
 
 "=================== W5b / D10: Ctrl-C (0x03 on the pseudo console) during the device wait"
@@ -134,6 +137,7 @@ $r = Drive @{ cmd = $Node; args = @($Gxy, 'auth', 'login', '--host', $Url, '--no
 Check 'exit 130' ($r.exit -eq 130)
 Check 'says Cancelled.' ($r.plain -match 'Cancelled\.')
 
+ExpireAll
 "=================== GO4: the approval countdown on a pseudo console is redrawn in place (CI and GXY_NO_PROGRESS unset)"
 $cfg = Fresh
 $r = Drive @{ cmd = $Node; args = @($Gxy, 'auth', 'login', '--host', $Url, '--no-browser'); env = @{ GXY_NO_KEYRING = '1' }; unsetEnv = @('CI', 'GXY_NO_PROGRESS'); steps = @(@{ wait = 'Waiting for approval' }, @{ sleep = 5500 }, @{ post = "$Ctl/approve" }); timeout = 40 }
@@ -146,6 +150,7 @@ New-Item -Force 'HKLM:\SOFTWARE\Policies\Microsoft\Edge' | Out-Null
 Set-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Edge' HideFirstRunExperience 1 -Type DWord
 "  https handler: " + (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\http\UserChoice' -ErrorAction SilentlyContinue).ProgId
 foreach ($v in @('D1', 'D12')) {
+  ExpireAll
   $cfg = Fresh
   $n0 = NReq
   $e = @{ GXY_NO_KEYRING = '1' }

@@ -19,7 +19,8 @@ shot() { gdbus call --session --dest org.gnome.Shell --object-path /org/gnome/Sh
 locked() { busctl --user get-property org.freedesktop.secrets /org/freedesktop/secrets/aliases/default org.freedesktop.Secret.Collection Locked 2>&1; }
 lock() { gdbus call --session --dest org.freedesktop.secrets --object-path /org/freedesktop/secrets --method org.freedesktop.Secret.Service.Lock "['/org/freedesktop/secrets/collection/login']" >/dev/null 2>&1; }
 PROMPT="Main.componentManager._allComponents['keyring']?._currentPrompt"
-prompt_up() { ev "!!$PROMPT" | grep -q "'true'"; }
+NDLG="Main.layoutManager.modalDialogGroup.get_children().filter(a=>a.visible).length"
+prompt_up() { ! ev "$NDLG" | grep -q "'0'"; }
 
 gnome-shell --version
 gnome-shell --headless --unsafe-mode --virtual-monitor 1280x800 >/tmp/gs.log 2>&1 &
@@ -72,10 +73,13 @@ for _ in $(seq 1 50); do prompt_up && break; sleep 0.2; done
 KEYS="const C=imports.gi.Clutter; const s=C.get_default_backend().get_default_seat(); const k=s.create_virtual_device(C.InputDeviceType.KEYBOARD_DEVICE); const t=()=>global.get_current_time()*1000;"
 ev "$KEYS k.notify_keyval(t(), C.KEY_Control_L, C.KeyState.PRESSED); k.notify_keyval(t(), C.KEY_c, C.KeyState.PRESSED); k.notify_keyval(t(), C.KEY_c, C.KeyState.RELEASED); k.notify_keyval(t(), C.KEY_Control_L, C.KeyState.RELEASED); 'sent'"
 sleep 2
-echo "  after Ctrl+C: prompt still up: $(ev "!!$PROMPT")  gxy running: $(pgrep -f 'gxy.js auth login' | wc -l)"
+echo "  after Ctrl+C: dialogs up: $(ev "$NDLG")  gxy running: $(pgrep -f 'gxy.js auth login' | wc -l)"
 shot gs-3-after-ctrl-c
 t1=$(date +%s.%N)
-ev "$KEYS k.notify_keyval(t(), C.KEY_Escape, C.KeyState.PRESSED); k.notify_keyval(t(), C.KEY_Escape, C.KeyState.RELEASED); 'sent'"
+ev "$KEYS k.notify_key(t(), 1, C.KeyState.PRESSED); k.notify_key(t(), 1, C.KeyState.RELEASED); 'sent'"
+sleep 2
+echo "  2 s after an evdev Escape (keycode 1) from the virtual keyboard: dialogs up: $(ev "$NDLG")  focus: $(ev 'global.stage.get_key_focus()?.toString()')"
+if prompt_up; then echo "  keypress did not close it; cancel() on the prompt instead"; ev "$PROMPT.cancel(); 'cancelled'"; fi
 wait $bg
 echo "  gxy ended $(since "$t1") s after Escape: $(grep -o 'exit=[0-9]* elapsed=[0-9.]*s' /tmp/gs3.err)"
 tr -d '\r' </tmp/gs3.err | grep -v '^\s*$' | sed 's/^/  | /' | head -8
